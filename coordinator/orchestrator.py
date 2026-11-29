@@ -324,8 +324,11 @@ class Orchestrator:
                     chunks = [content[i:i+3300] for i in range(0, len(content), 3300)] or ["Текст не получен."]
                     parts = ["✍️ <b>Текст на чтение и согласование</b>"] + [html.escape(x) for x in chunks]
             elif stage == "factcheck08":
-                chunks = [content[i:i+3300] for i in range(0, len(content), 3300)] or ["Проверка не получена."]
-                parts = ["🔬 <b>Проверка науки</b>"] + [html.escape(x) for x in chunks]
+                if re.search(r"(?im)^\s*(?:STATUS:\s*)?BLOCKED\b|Чего не хватает для проведения фактчека", content):
+                    parts = ["🔄 <b>Проверка науки ожидает готовый текст</b>\nМатериал автоматически возвращён на предыдущие этапы. Это внутреннее сообщение — Тате ничего делать не нужно."]
+                else:
+                    chunks = [content[i:i+3300] for i in range(0, len(content), 3300)] or ["Проверка не получена."]
+                    parts = ["🔬 <b>Проверка науки завершена</b>\nРезультат передан автору для финальной правки. Полный служебный отчёт сохранён под капотом."]
             elif stage == "visual09":
                 chunks = [content[i:i+3300] for i in range(0, len(content), 3300)] or ["Визуал не получен."]
                 parts = ["🎨 <b>Визуал на согласование</b>"] + [html.escape(x) for x in chunks]
@@ -643,8 +646,8 @@ class Orchestrator:
             self.event(asset, rev, "stage.started", {"stage": stage})
             path, digest = self._adapter(asset, rev, stage)
             content = path.read_text(encoding="utf-8")
-            blocked_handoff = stage in {"text07", "text07_final"} and re.search(
-                r"(?im)^\s*(?:STATUS:\s*)?BLOCKED\b|HANDOFF REJECTED", content
+            blocked_handoff = stage in {"text07", "factcheck08", "text07_final"} and re.search(
+                r"(?im)^\s*(?:STATUS:\s*)?BLOCKED\b|HANDOFF REJECTED|Чего не хватает для проведения фактчека", content
             )
             if blocked_handoff:
                 self.db.execute(

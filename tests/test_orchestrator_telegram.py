@@ -105,6 +105,20 @@ READINESS TABLE SECRET""")
             self.assertFalse(any("CORE PROBLEM missing" in value for value in sent))
 
     @patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "super-secret"}, clear=False)
+    def test_blocked_factcheck_is_hidden_from_tata(self):
+        with patch("urllib.request.urlopen", self.urlopen):
+            app = self.app(); app.init()
+            artifact = self.root / "factcheck.txt"
+            artifact.write_text(
+                "STATUS: BLOCKED\nЧего не хватает для проведения фактчека:\nCLAIMS LIST",
+                encoding="utf-8",
+            )
+            app.event("asset", 1, "stage.completed", {"stage": "factcheck08", "path": str(artifact)})
+            sent = [v["text"][0] for m, v in self.calls if m == "sendMessage"]
+            self.assertTrue(any("Тате ничего делать не нужно" in value for value in sent))
+            self.assertFalse(any("CLAIMS LIST" in value for value in sent))
+
+    @patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "super-secret"}, clear=False)
     def test_auth_duplicate_approve_reject_and_status(self):
         with patch("urllib.request.urlopen", self.urlopen):
             app = self.app(); app.init(); app.submit("a", "c", {"brief": "x"}, False)
