@@ -52,6 +52,15 @@ def stage_instructions(stage: str) -> str:
     voice = ROOT / "docs" / "content-os" / "VOICE_PROFILE.md"
     if stage in {"text07", "text07_final", "visual09", "audit"} and voice.is_file():
         blocks.append(f"\n--- VOICE_PROFILE.md ---\n{read_text(voice)}")
+    decisions = ROOT / "docs" / "content-os" / "DECISIONS.md"
+    if decisions.is_file():
+        blocks.append(f"\n--- CURRENT_DECISIONS.md ---\n{read_text(decisions)}")
+    handoff = ROOT / "docs" / "content-os" / "HANDOFF.md"
+    if handoff.is_file():
+        blocks.append(f"\n--- CURRENT_HANDOFF.md ---\n{read_text(handoff)}")
+    reserve = ROOT / "docs" / "content-os" / "plans" / "CURRENT_RESERVE.md"
+    if stage in {"research", "plan06"} and reserve.is_file():
+        blocks.append(f"\n--- CURRENT_RESERVE.md ---\n{read_text(reserve)}")
     return "".join(blocks)
 
 

@@ -38,6 +38,7 @@ class Telegram(unittest.TestCase):
         self.calls.append((method, values))
         if method == "getUpdates": return Response(self.updates)
         if method == "getMe": return Response({"id": 9, "username": "control_bot"})
+        if method == "getFile": return Response({"file_path": "photos/template.jpg"})
         return Response({"message_id": len(self.calls)})
 
     def app(self): return orchestrator.Orchestrator(self.root, self.config)
@@ -69,7 +70,7 @@ class Telegram(unittest.TestCase):
               {"update_id": 4, "message": {"chat": {"id": -1001}, "from": {"id": 42}, "text": "/status a"}},
             ]
             result = app.telegram_poll_once()
-            self.assertEqual([x["status"] for x in result["updates"]], ["ignored", "ignored", "handled", "handled"])
+            self.assertEqual([x["status"] for x in result["updates"]], ["ignored", "rejected", "handled", "handled"])
             self.assertEqual(app.status("a")["state"], "gate1_approved")
             self.assertEqual(app.telegram_poll_once()["updates"], [])  # checkpoint + duplicate protection
             count = app.db.execute("SELECT count(*) FROM decisions").fetchone()[0]
@@ -83,6 +84,51 @@ class Telegram(unittest.TestCase):
             self.assertEqual(revised["revision"], 2)
             self.assertEqual(revised["state"], "revising")
             self.assertEqual(revised["jobs"][0]["stage"], "text07")
+
+    @patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "super-secret"}, clear=False)
+    def test_visual_reference_is_saved_in_visual_topic(self):
+        def transport(request, timeout=0):
+            url = request if isinstance(request, str) else request.full_url
+            if "/file/bot" in url:
+                class BinaryResponse:
+                    def __enter__(self): return self
+                    def __exit__(self, *args): return False
+                    def read(self, *args): return b"fake-jpeg"
+                return BinaryResponse()
+            return self.urlopen(request, timeout)
+        self.updates = [{"update_id": 20, "message": {"message_id": 9,
+          "message_thread_id": 15, "media_group_id": "album-1",
+          "chat": {"id": -1001}, "from": {"id": 42}, "caption": "обложка",
+          "photo": [{"file_id": "small"}, {"file_id": "large"}]}}]
+        with patch("urllib.request.urlopen", transport):
+            app = self.app(); app.init()
+            result = app.telegram_poll_once()
+        self.assertEqual(result["updates"][0]["reason"], "visual_reference")
+        row = app.db.execute("SELECT * FROM telegram_media").fetchone()
+        self.assertEqual(row["media_group_id"], "album-1")
+        self.assertEqual(row["caption"], "обложка")
+        self.assertTrue(Path(row["local_path"]).is_file())
+
+    @patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "super-secret"}, clear=False)
+    def test_plain_research_text_and_new_case_voice_route_without_commands(self):
+        self.updates = [{"update_id": 30, "message": {"message_id": 10,
+          "message_thread_id": 11, "chat": {"id": -1001}, "from": {"id": 42},
+          "text": "Исследуй, почему люди откладывают отдых"}}]
+        with patch("urllib.request.urlopen", self.urlopen):
+            app = self.app(); app.init()
+            result = app.telegram_poll_once()
+        self.assertEqual(result["updates"][0]["reason"], "new")
+        payload = json.loads(app.db.execute("SELECT input_json FROM assets").fetchone()[0])
+        self.assertIn("откладывают отдых", payload["brief"])
+
+        response, routed = app.telegram_apply_topic_text(
+            "visual09", "Новый кейс. Женщина не разрешает себе отдыхать", "42", 31, 11,
+            "telegram_voice")
+        self.assertEqual(routed, "new_case")
+        case_payload = json.loads(app.db.execute(
+            "SELECT input_json FROM assets WHERE id=?", (response["id"],)
+        ).fetchone()[0])
+        self.assertEqual(case_payload["content_kind"], "composite_case")
 
 
 if __name__ == "__main__": unittest.main()

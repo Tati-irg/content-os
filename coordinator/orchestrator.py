@@ -83,6 +83,10 @@ class Orchestrator:
         CREATE TABLE IF NOT EXISTS telegram_updates(
           update_id INTEGER PRIMARY KEY, status TEXT NOT NULL, reason TEXT,
           created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS telegram_media(
+          update_id INTEGER PRIMARY KEY, message_id INTEGER NOT NULL,
+          media_group_id TEXT, kind TEXT NOT NULL, telegram_file_id TEXT NOT NULL,
+          local_path TEXT NOT NULL, caption TEXT NOT NULL, created_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
         """)
         self.event(None, None, "system.initialized", {"database": str(self.db_path)})
@@ -186,6 +190,96 @@ class Orchestrator:
         if not transcript:
             raise ValueError("Не удалось распознать речь в голосовом")
         return transcript
+
+    def telegram_download(self, file_id, max_bytes=50 * 1024 * 1024):
+        file_info = self.telegram_call("getFile", {"file_id": file_id})
+        file_path = file_info.get("file_path")
+        if not file_path:
+            raise ValueError("Telegram не вернул файл")
+        token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+        url = f"https://api.telegram.org/file/bot{token}/{file_path}"
+        try:
+            with urllib.request.urlopen(url, timeout=120) as response:
+                payload = response.read(max_bytes + 1)
+        except (urllib.error.HTTPError, urllib.error.URLError):
+            raise ValueError("Не удалось скачать файл из Telegram") from None
+        if len(payload) > max_bytes:
+            raise ValueError("Файл слишком большой")
+        return payload, Path(file_path).suffix.lower()
+
+    def telegram_save_visual_reference(self, update_id, message, media):
+        kind, item = media
+        file_id = item.get("file_id")
+        if not file_id:
+            raise ValueError("У файла нет идентификатора Telegram")
+        payload, remote_suffix = self.telegram_download(file_id)
+        mime = str(item.get("mime_type") or "")
+        allowed = {".jpg", ".jpeg", ".png", ".webp", ".mp4", ".mov"}
+        original = Path(str(item.get("file_name") or "")).suffix.lower()
+        suffix = original or remote_suffix or (".jpg" if kind == "photo" else "")
+        if suffix not in allowed and not (mime.startswith("image/") or mime.startswith("video/")):
+            raise ValueError("В эту ветку можно прислать изображение или видео-шаблон")
+        if suffix not in allowed:
+            suffix = ".jpg" if mime.startswith("image/") else ".mp4"
+        target_dir = self.root / "intake" / "visual" / "references"
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / f"telegram-{update_id}{suffix}"
+        target.write_bytes(payload)
+        caption = str(message.get("caption") or "").strip()[:2000]
+        stamp = now()
+        self.db.execute("""INSERT INTO telegram_media
+          (update_id,message_id,media_group_id,kind,telegram_file_id,local_path,caption,created_at)
+          VALUES(?,?,?,?,?,?,?,?)""", (update_id, int(message.get("message_id") or 0),
+          str(message.get("media_group_id") or ""), kind, file_id, str(target), caption, stamp))
+        manifest = target_dir / "manifest.jsonl"
+        with manifest.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps({"update_id": update_id, "message_id": message.get("message_id"),
+              "media_group_id": message.get("media_group_id"), "kind": kind,
+              "path": str(target), "caption": caption, "created_at": stamp}, ensure_ascii=False) + "\n")
+        return target
+
+    def telegram_apply_topic_text(self, topic, value, user_id, update_id, message_id, source="telegram_text"):
+        """Apply ordinary text/voice according to its Telegram topic."""
+        value = value.strip()
+        if not value:
+            raise ValueError("Пустое сообщение")
+        new_case = topic == "visual09" and bool(re.match(r"^\s*новый\s+кейс\b", value, re.I))
+        if topic == "research" or new_case:
+            asset = f"tg-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}-{update_id}"
+            payload = {"brief": value, "source": source, "message_id": message_id}
+            if new_case:
+                payload["content_kind"] = "composite_case"
+            response = self.submit(asset, datetime.now(timezone.utc).strftime("C%Y-%m-%d"),
+                                   payload, True, f"telegram:{update_id}")
+            return response, "new_case" if new_case else "new"
+        gate_by_topic = {"plan06": "gate1", "text07": "gate_text",
+                         "factcheck08": "gate_text", "visual09": "gate2",
+                         "publication/gates": "gate2"}
+        gate = gate_by_topic.get(topic)
+        if topic == "decisions":
+            waiting = self.db.execute(
+                "SELECT * FROM assets WHERE state LIKE 'waiting_%' ORDER BY updated_at DESC"
+            ).fetchall()
+        elif gate:
+            waiting = self.db.execute("SELECT * FROM assets WHERE state=? ORDER BY updated_at DESC",
+                                      (f"waiting_{gate}",)).fetchall()
+        else:
+            raise ValueError("Эта ветка пока не принимает рабочие сообщения")
+        if len(waiting) != 1 and gate:
+            rejected = self.db.execute("SELECT * FROM assets WHERE state=? ORDER BY updated_at DESC",
+                                       (f"{gate}_rejected",)).fetchall()
+            if len(rejected) == 1:
+                return self.redo(rejected[0]["id"], value), "feedback"
+        if len(waiting) != 1:
+            raise ValueError("Не нашла один текущий материал для этого сообщения")
+        if not gate:
+            gate = str(waiting[0]["state"]).removeprefix("waiting_")
+        approve = bool(re.search(r"\b(утверждаю|одобряю|согласна)\b", value, re.I))
+        if gate == "release" and approve:
+            raise ValueError("Выпуск подтверждается только точной текстовой командой")
+        response = self.decide(waiting[0]["id"], gate, "approved" if approve else "rejected",
+                               f"{source}:{user_id}", value)
+        return response, "approve" if approve else "feedback"
 
     def telegram_deliver(self, event_id, event):
         thread, topic = self.telegram_topic(event)
@@ -294,6 +388,12 @@ class Orchestrator:
             user_id = str((message.get("from") or {}).get("id", ""))
             text_value = message.get("text", "")
             voice = message.get("voice")
+            photos = message.get("photo") or []
+            document = message.get("document")
+            video = message.get("video")
+            thread = message.get("message_thread_id")
+            topics = self.config.get("telegram", {}).get("topics", {})
+            topic = next((name for name, value in topics.items() if value == thread), None)
             match = command.fullmatch(text_value.strip())
             status, reason = "ignored", "unsupported_message"
             response, reply_text = None, None
@@ -301,63 +401,38 @@ class Orchestrator:
                 reason = "wrong_chat"
             elif user_id not in self.allowed_telegram_users():
                 reason = "unauthorized_user"
+            elif photos or document or video:
+                visual_thread = topics.get("visual09")
+                if thread != visual_thread:
+                    reason = "media_outside_visual_topic"
+                    reply_text = "⚠️ Шаблоны и визуальные референсы пришли в другую ветку. Отправь их в «Визуал и видео»."
+                else:
+                    try:
+                        if photos:
+                            media = ("photo", photos[-1])
+                        elif video:
+                            media = ("video", video)
+                        else:
+                            media = ("document", document)
+                        self.telegram_save_visual_reference(update_id, message, media)
+                        status, reason = "handled", "visual_reference"
+                        reply_text = "✅ Шаблон сохранён в библиотеку визуальных референсов."
+                    except ValueError as exc:
+                        status, reason = "rejected", str(exc)
+                        reply_text = f"⚠️ Не удалось сохранить шаблон: {exc}"
             elif voice:
                 try:
                     transcript = self.telegram_transcribe_voice(voice)
-                    thread = message.get("message_thread_id")
-                    topics = self.config.get("telegram", {}).get("topics", {})
-                    topic = next((name for name, value in topics.items() if value == thread), None)
-                    if topic == "research":
-                        asset = f"tg-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}-{update_id}"
-                        response = self.submit(asset, datetime.now(timezone.utc).strftime("C%Y-%m-%d"),
-                                               {"brief": transcript, "source": "telegram_voice",
-                                                "message_id": message.get("message_id")}, True,
-                                               f"telegram:{update_id}")
-                        status, reason = "handled", "new_voice"
-                    else:
-                        gate_by_topic = {"plan06": "gate1", "text07": "gate_text",
-                                         "factcheck08": "gate_text", "visual09": "gate2",
-                                         "publication/gates": "gate2"}
-                        gate = gate_by_topic.get(topic)
-                        if topic == "decisions":
-                            waiting = self.db.execute("SELECT * FROM assets WHERE state LIKE 'waiting_%' ORDER BY updated_at DESC").fetchall()
-                        elif gate:
-                            waiting = self.db.execute("SELECT * FROM assets WHERE state=? ORDER BY updated_at DESC",
-                                                      (f"waiting_{gate}",)).fetchall()
-                        else:
-                            waiting = []
-                        if len(waiting) != 1 and gate:
-                            rejected = self.db.execute("SELECT * FROM assets WHERE state=? ORDER BY updated_at DESC",
-                                                       (f"{gate}_rejected",)).fetchall()
-                            if len(rejected) == 1:
-                                response = self.redo(rejected[0]["id"], transcript)
-                                status, reason = "handled", "voice_feedback"
-                                reply_text = f"🎙 Голосовые правки приняты. Запущена новая редакция:\n{transcript[:700]}"
-                                waiting = []
-                            else:
-                                raise ValueError("Не нашла один текущий материал для этого голосового")
-                        if response is not None:
-                            pass
-                        elif len(waiting) != 1:
-                            raise ValueError("Не нашла один текущий материал для этого голосового")
-                        else:
-                            if not gate:
-                                gate = str(waiting[0]["state"]).removeprefix("waiting_")
-                            approve = bool(re.search(r"\b(утверждаю|одобряю|согласна)\b", transcript, re.I))
-                            if gate == "release" and approve:
-                                raise ValueError("Выпуск подтверждается только текстовой командой")
-                            response = self.decide(waiting[0]["id"], gate,
-                                                   "approved" if approve else "rejected",
-                                                   f"telegram_voice:{user_id}", transcript)
-                            status, reason = "handled", "voice_feedback"
+                    response, routed = self.telegram_apply_topic_text(
+                        topic, transcript, user_id, update_id, message.get("message_id"), "telegram_voice"
+                    )
+                    status, reason = "handled", "new_voice" if routed in {"new", "new_case"} else "voice_feedback"
                     if not reply_text:
                         reply_text = f"🎙 Голосовое принято и расшифровано:\n{transcript[:700]}"
                 except ValueError as exc:
                     status, reason = "rejected", str(exc)
                     reply_text = f"⚠️ Голосовое расшифровано не было применено: {exc}"
-            elif not match:
-                reason = "invalid_command"
-            else:
+            elif match:
                 try:
                     if match.group(7):
                         response = self.redo(match.group(7), match.group(8) or "Исправить по последнему решению Таты")
@@ -379,6 +454,21 @@ class Orchestrator:
                         status, reason = "handled", action
                 except ValueError as exc:
                     status, reason = "rejected", str(exc)
+            elif text_value.strip():
+                try:
+                    response, routed = self.telegram_apply_topic_text(
+                        topic, text_value, user_id, update_id, message.get("message_id"), "telegram_text"
+                    )
+                    status, reason = "handled", routed
+                    if routed == "new_case":
+                        reply_text = "✅ Новый кейс принят в работу. Сначала система подготовит исследование и концепцию."
+                    elif routed == "feedback":
+                        reply_text = "✅ Правки приняты. Запущена новая редакция."
+                except ValueError as exc:
+                    status, reason = "rejected", str(exc)
+                    reply_text = f"⚠️ Сообщение не применено: {exc}"
+            else:
+                reason = "unsupported_message"
             self.db.execute("INSERT INTO telegram_updates(update_id,status,reason,created_at) VALUES(?,?,?,?)",
                             (update_id, status, reason, now()))
             self.db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('telegram_update_id',?)", (str(update_id),))
