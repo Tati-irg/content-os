@@ -78,7 +78,7 @@ volume с mount path `/data`. Точка входа `coordinator/railway_start.p
 `TELEGRAM_BOT_TOKEN`.
 
 Для cron допустима команда `telegram-poll-once`. Ingress принимает только точные команды
-`/approve ASSET GATE [note]`, `/reject ASSET GATE [note]`, `/status ASSET`, только из настроенной
+`/new ТЕМА`, `/approve ASSET GATE [note]`, `/reject ASSET GATE [note]`, `/status ASSET`, только из настроенной
 группы и от разрешённых user IDs. Все остальные сообщения лишь аудируются и не меняют состояние.
 `update_id` и исходящие deliveries сохраняются в SQLite, поэтому повторы безопасны. Разрешение
 `release` только фиксирует gate; бот не запускает publisher и не публикует в соцсети.

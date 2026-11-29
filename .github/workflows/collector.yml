@@ -1,9 +1,6 @@
 name: Content OS Inbox Collector
 on:
-  schedule:
-    # приёмник материалов от Таты: каждые 5 минут
-    - cron: "*/5 * * * *"
-  workflow_dispatch: {}  # ручной запуск из вкладки Actions
+  workflow_dispatch: {}  # архивный приёмник; постоянный координатор работает отдельно
 
 permissions:
   contents: write

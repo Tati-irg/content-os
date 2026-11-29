@@ -158,6 +158,13 @@ class Orchestrator:
                 lines.append(f"{html.escape(key)}: <code>{html.escape(value)}</code>")
         text_value = "\n".join(lines)
         parts = [text_value]
+        if event.get("event") == "stage.completed" and event.get("path"):
+            artifact = Path(event["path"])
+            if artifact.is_file():
+                content = artifact.read_text(encoding="utf-8").strip()
+                if content:
+                    escaped = html.escape(content)
+                    parts.extend(escaped[i:i+3500] for i in range(0, len(escaped), 3500))
         for number, part in enumerate(parts):
             exists = self.db.execute("SELECT status FROM telegram_deliveries WHERE event_id=? AND part=?", (event_id, number)).fetchone()
             if exists and exists["status"] == "sent":
@@ -191,7 +198,12 @@ class Orchestrator:
         offset = int(checkpoint["value"]) + 1 if checkpoint else 0
         updates = self.telegram_call("getUpdates", {"offset": offset, "timeout": 0, "allowed_updates": '["message"]'})
         handled = []
-        command = re.compile(r"^/(approve|reject)\s+([A-Za-z0-9_-]+)\s+(gate1|gate_text|gate2|release)(?:\s+(.{1,500}))?$|^/status\s+([A-Za-z0-9_-]+)$")
+        command = re.compile(
+            r"^/(approve|reject)\s+([A-Za-z0-9_-]+)\s+(gate1|gate_text|gate2|release)(?:\s+(.{1,500}))?$"
+            r"|^/status\s+([A-Za-z0-9_-]+)$"
+            r"|^/new\s+(.{3,3000})$",
+            re.DOTALL,
+        )
         for update in updates:
             update_id = int(update["update_id"])
             if self.db.execute("SELECT 1 FROM telegram_updates WHERE update_id=?", (update_id,)).fetchone():
@@ -211,7 +223,16 @@ class Orchestrator:
                 reason = "invalid_command"
             else:
                 try:
-                    if match.group(5):
+                    if match.group(6):
+                        brief = match.group(6).strip()
+                        asset = f"tg-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}-{update_id}"
+                        response = self.submit(
+                            asset, datetime.now(timezone.utc).strftime("C%Y-%m-%d"),
+                            {"brief": brief, "source": "telegram", "message_id": message.get("message_id")},
+                            True, f"telegram:{update_id}",
+                        )
+                        status, reason = "handled", "new"
+                    elif match.group(5):
                         response = self.status(match.group(5)); status, reason = "handled", "status"
                     else:
                         action, asset, gate, note = match.group(1), match.group(2), match.group(3), match.group(4) or "Telegram approval"
@@ -247,8 +268,12 @@ class Orchestrator:
 
     def serve(self, interval=2):
         while True:
-            self.telegram_poll_once()
-            self.run_until_blocked()
+            try:
+                self.telegram_poll_once()
+                self.run_until_blocked()
+            except (OSError, ValueError, urllib.error.URLError):
+                # A temporary Telegram/network failure must not kill the worker.
+                pass
             time.sleep(interval)
 
     def enqueue(self, asset, revision, stage, delay=0):
