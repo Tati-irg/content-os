@@ -119,6 +119,45 @@ READINESS TABLE SECRET""")
             self.assertFalse(any("CLAIMS LIST" in value for value in sent))
 
     @patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "super-secret"}, clear=False)
+    def test_first_draft_stays_internal_and_science_sends_only_summary(self):
+        with patch("urllib.request.urlopen", self.urlopen):
+            app = self.app(); app.init()
+            draft = self.root / "draft.txt"
+            draft.write_text("Большой внутренний черновик", encoding="utf-8")
+            app.event("asset", 1, "stage.completed", {"stage": "text07", "path": str(draft)})
+            self.assertFalse(any(m == "sendMessage" for m, _ in self.calls))
+
+            science = self.root / "science.txt"
+            science.write_text(
+                "СВОДКА ДЛЯ ТАТЫ\n— Проверена формулировка.\n— Фраза А заменена на Б.\n"
+                "ТЕХНИЧЕСКИЙ ОТЧЁТ\nCLAIMS LIST SECRET",
+                encoding="utf-8",
+            )
+            app.event("asset", 1, "stage.completed", {"stage": "factcheck08", "path": str(science)})
+            sent = [v["text"][0] for m, v in self.calls if m == "sendMessage"]
+            self.assertTrue(any("Фраза А заменена на Б" in value for value in sent))
+            self.assertFalse(any("CLAIMS LIST SECRET" in value for value in sent))
+
+    @patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "super-secret"}, clear=False)
+    def test_final_text_is_shown_by_day_without_service_header(self):
+        with patch("urllib.request.urlopen", self.urlopen):
+            app = self.app(); app.init()
+            final = self.root / "final.txt"
+            final.write_text(
+                "STATUS: APPROVED\nФИНАЛЬНЫЙ ПАКЕТ ДЛЯ ТАТЫ\n"
+                "ДЕНЬ 1\nГотовый текст один.\nДЕНЬ 2\nГотовый текст два.\n"
+                "ТЕХНИЧЕСКОЕ ПРИЛОЖЕНИЕ\nHANDOFF SECRET",
+                encoding="utf-8",
+            )
+            app.event("asset", 1, "stage.completed", {"stage": "text07_final", "path": str(final)})
+            sent = [v["text"][0] for m, v in self.calls if m == "sendMessage"]
+            joined = "\n".join(sent)
+            self.assertIn("Готовый текст один", joined)
+            self.assertIn("Готовый текст два", joined)
+            self.assertNotIn("STATUS", joined)
+            self.assertNotIn("HANDOFF SECRET", joined)
+
+    @patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "super-secret"}, clear=False)
     def test_auth_duplicate_approve_reject_and_status(self):
         with patch("urllib.request.urlopen", self.urlopen):
             app = self.app(); app.init(); app.submit("a", "c", {"brief": "x"}, False)

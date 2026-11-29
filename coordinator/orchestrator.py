@@ -317,18 +317,40 @@ class Orchestrator:
                         parts = ["📋 <b>Предложение для решения</b>\n\n" + html.escape(summary)]
                     else:
                         parts = ["⚠️ <b>План собран в техническом формате</b>\nЯ не показываю тебе служебную таблицу. Верни план на правку словами: «Покажи по дням человеческим языком». Система пересоберёт его."]
-            elif stage in {"text07", "text07_final"}:
+            elif stage == "text07":
                 if re.search(r"(?im)^\s*(?:STATUS:\s*)?BLOCKED\b|HANDOFF REJECTED", content):
                     parts = ["🔄 <b>Внутренняя передача возвращена планировщику</b>\nАвтору не хватило служебных данных для всех дней. Это не текст для чтения и не просьба к Тате. Ничего делать не нужно."]
                 else:
-                    chunks = [content[i:i+3300] for i in range(0, len(content), 3300)] or ["Текст не получен."]
-                    parts = ["✍️ <b>Текст на чтение и согласование</b>"] + [html.escape(x) for x in chunks]
+                    # The first draft is an internal input for science, not a Tata approval surface.
+                    parts = []
+            elif stage == "text07_final":
+                if re.search(r"(?im)^\s*(?:STATUS:\s*)?BLOCKED\b|HANDOFF REJECTED", content):
+                    parts = ["🔄 <b>Финальная редакция возвращена внутрь системы</b>\nЭто не текст для чтения. Тате ничего делать не нужно."]
+                else:
+                    human = content.split("ТЕХНИЧЕСКОЕ ПРИЛОЖЕНИЕ", 1)[0]
+                    if "ФИНАЛЬНЫЙ ПАКЕТ ДЛЯ ТАТЫ" in human:
+                        human = human.split("ФИНАЛЬНЫЙ ПАКЕТ ДЛЯ ТАТЫ", 1)[1]
+                    day_match = re.search(r"(?im)^\s*(?:#{1,4}\s*)?ДЕНЬ\s*1\b", human)
+                    if day_match:
+                        human = human[day_match.start():]
+                    blocks = [x.strip() for x in re.split(
+                        r"(?=^\s*(?:#{1,4}\s*)?ДЕНЬ\s*\d+\b)", human, flags=re.MULTILINE | re.IGNORECASE
+                    ) if x.strip()]
+                    parts = ["✅ <b>Финальные тексты после проверки науки</b>\nНиже — только готовая версия для твоего согласования."]
+                    for block in blocks or [human.strip()]:
+                        for offset in range(0, len(block), 3300):
+                            parts.append(html.escape(block[offset:offset + 3300]))
             elif stage == "factcheck08":
                 if re.search(r"(?im)^\s*(?:STATUS:\s*)?BLOCKED\b|Чего не хватает для проведения фактчека", content):
                     parts = ["🔄 <b>Проверка науки ожидает готовый текст</b>\nМатериал автоматически возвращён на предыдущие этапы. Это внутреннее сообщение — Тате ничего делать не нужно."]
                 else:
-                    chunks = [content[i:i+3300] for i in range(0, len(content), 3300)] or ["Проверка не получена."]
-                    parts = ["🔬 <b>Проверка науки завершена</b>\nРезультат передан автору для финальной правки. Полный служебный отчёт сохранён под капотом."]
+                    summary = ""
+                    if "СВОДКА ДЛЯ ТАТЫ" in content:
+                        summary = content.split("СВОДКА ДЛЯ ТАТЫ", 1)[1]
+                        summary = summary.split("ТЕХНИЧЕСКИЙ ОТЧЁТ", 1)[0].strip()
+                    if not summary:
+                        summary = "Материалы проверены и переданы автору для финальной редакции. Подробный служебный отчёт сохранён под капотом."
+                    parts = ["🔬 <b>Короткая сводка проверки науки</b>\n\n" + html.escape(summary[:3300])]
             elif stage == "visual09":
                 chunks = [content[i:i+3300] for i in range(0, len(content), 3300)] or ["Визуал не получен."]
                 parts = ["🎨 <b>Визуал на согласование</b>"] + [html.escape(x) for x in chunks]
@@ -356,6 +378,8 @@ class Orchestrator:
             parts = [f"⚠️ <b>Работа остановлена</b>\nЭтап: {html.escape(str(event.get('stage', '')))}\nПричина: {error}"]
         elif kind == "stage.started":
             stage = event.get("stage")
+            if stage in {"text07", "factcheck08", "text07_final"}:
+                return
             messages = {
                 "research": "🔎 Началось исследование.",
                 "plan06": "📋 План недели собирает предложение.",
