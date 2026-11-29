@@ -19,15 +19,27 @@ def main():
 
     root = Path(os.environ.get("CONTENT_OS_STATE_DIR", "/data"))
     root.mkdir(parents=True, exist_ok=True)
-    commands = json.loads(required("CONTENT_OS_COMMANDS_JSON"))
+    raw_commands = os.environ.get("CONTENT_OS_COMMANDS_JSON", "").strip()
+    if raw_commands:
+        commands = json.loads(raw_commands)
+    else:
+        required("GEMINI_API_KEY")
+        adapter = str(Path(__file__).with_name("gemini_role.py"))
+        commands = {
+            stage: [sys.executable, adapter, stage]
+            for stage in ("research", "plan06", "text07", "factcheck08",
+                          "text07_final", "visual09", "audit", "package")
+        }
     needed = {"research", "plan06", "text07", "text07_final", "visual09", "audit", "package"}
     missing = sorted(needed - commands.keys())
     if missing:
         raise SystemExit("real role adapters are missing: " + ", ".join(missing))
 
-    config = {
-        "commands": commands,
-        "telegram": {
+    telegram_raw = os.environ.get("CONTENT_OS_TELEGRAM_CONFIG_JSON", "").strip()
+    if telegram_raw:
+        telegram = json.loads(telegram_raw)
+    else:
+        telegram = {
             "control_chat_id": required("TELEGRAM_CONTROL_CHAT_ID"),
             "allowed_user_ids": [int(x) for x in required("TELEGRAM_ALLOWED_USER_IDS").split(",")],
             "topics": {
@@ -39,7 +51,10 @@ def main():
                 "publication/gates": int(required("TELEGRAM_TOPIC_PUBLICATION")),
                 "decisions": int(required("TELEGRAM_TOPIC_DECISIONS")),
             },
-        },
+        }
+    config = {
+        "commands": commands,
+        "telegram": telegram,
     }
     config_path = root / "config.json"
     temporary = root / "config.json.tmp"

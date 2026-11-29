@@ -72,6 +72,11 @@ volume с mount path `/data`. Точка входа `coordinator/railway_start.p
 `CONTENT_OS_COMMANDS_JSON`. Поэтому тестовые synthetic-артефакты не могут случайно попасть в
 рабочий процесс. Telegram token хранится только в закрытых Variables Railway.
 
+Для Railway все несекретные ID Telegram можно передать одной переменной
+`CONTENT_OS_TELEGRAM_CONFIG_JSON` с объектом `control_chat_id`,
+`allowed_user_ids` и `topics`. Токен бота всегда хранится отдельно в
+`TELEGRAM_BOT_TOKEN`.
+
 Для cron допустима команда `telegram-poll-once`. Ingress принимает только точные команды
 `/approve ASSET GATE [note]`, `/reject ASSET GATE [note]`, `/status ASSET`, только из настроенной
 группы и от разрешённых user IDs. Все остальные сообщения лишь аудируются и не меняют состояние.

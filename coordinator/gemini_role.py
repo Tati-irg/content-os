@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Gemini adapter for Content OS roles. Reads one job JSON and returns content JSON."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+
+ROOT = Path(__file__).resolve().parents[1]
+PROTOCOLS = ROOT / "docs" / "content-os" / "protocols"
+
+ROLE_FILES = {
+    "research": [
+        "01_VIRAL_HUNTER_v2_draft.txt", "02_DEMAND_HUNTER_v2_draft.txt",
+        "03_COMPETITOR_ANALYST_v2_draft.txt", "04_VIRAL_DNA_v2_draft.txt",
+        "05_SCIENCE_v2_draft.txt",
+    ],
+    "plan06": ["06_CONTENT_STRATEGIST_draft_v1.txt", "10_REPEAT_CHECK.md"],
+    "text07": ["07_CONTENT_PRODUCER_v2_draft.txt"],
+    "factcheck08": ["08_FACT_CHECKER_v2_draft.txt"],
+    "text07_final": ["07_CONTENT_PRODUCER_v2_draft.txt"],
+    "visual09": ["09_CAROUSEL_BUILDER_v3_draft.txt"],
+    "audit": ["HANDOFF_FIELDS.md"],
+    "package": ["HANDOFF_FIELDS.md"],
+}
+
+STRONG_STAGES = {"plan06", "text07", "factcheck08", "text07_final"}
+SEARCH_STAGES = {"research", "factcheck08"}
+
+
+def read_text(path: Path, limit: int = 120_000) -> str:
+    value = path.read_text(encoding="utf-8")
+    return value[:limit]
+
+
+def stage_instructions(stage: str) -> str:
+    names = ROLE_FILES.get(stage)
+    if not names:
+        raise ValueError(f"unsupported stage: {stage}")
+    blocks = []
+    for name in names:
+        path = PROTOCOLS / name
+        if not path.is_file():
+            raise ValueError(f"missing role protocol: {name}")
+        blocks.append(f"\n--- {name} ---\n{read_text(path)}")
+    voice = ROOT / "docs" / "content-os" / "VOICE_PROFILE.md"
+    if stage in {"text07", "text07_final", "visual09", "audit"} and voice.is_file():
+        blocks.append(f"\n--- VOICE_PROFILE.md ---\n{read_text(voice)}")
+    return "".join(blocks)
+
+
+def prior_artifacts(request: dict) -> str:
+    blocks = []
+    for item in request.get("artifacts", []):
+        path = Path(item.get("path", ""))
+        if not path.is_file():
+            continue
+        blocks.append(f"\n--- RESULT {item.get('stage')} ---\n{read_text(path, 80_000)}")
+    return "".join(blocks)
+
+
+def call_gemini(model: str, prompt: str, use_search: bool) -> str:
+    key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not key:
+        raise ValueError("GEMINI_API_KEY is required")
+    endpoint = os.environ.get(
+        "GEMINI_API_BASE", "https://generativelanguage.googleapis.com/v1beta"
+    ).rstrip("/")
+    url = f"{endpoint}/models/{urllib.parse.quote(model, safe='')}:generateContent?key={urllib.parse.quote(key)}"
+    body = {
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 0.25, "maxOutputTokens": 12000},
+    }
+    if use_search:
+        body["tools"] = [{"google_search": {}}]
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=240) as response:
+            result = json.loads(response.read())
+    except urllib.error.HTTPError as exc:
+        # Never include a token-bearing URL or provider response in logs.
+        raise RuntimeError(f"Gemini returned HTTP {exc.code}") from None
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"Gemini is unavailable: {exc.reason}") from None
+    parts = (((result.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+    text = "\n".join(p.get("text", "") for p in parts if p.get("text"))
+    if not text.strip():
+        raise RuntimeError("Gemini returned no text")
+    return text.strip()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("stage", choices=sorted(ROLE_FILES))
+    args = parser.parse_args()
+    request = json.load(sys.stdin)
+    stage = args.stage
+    cheap = os.environ.get("GEMINI_MODEL_CHEAP", "gemini-3.5-flash-lite")
+    strong = os.environ.get("GEMINI_MODEL_STRONG", "gemini-3.1-pro-preview")
+    model = strong if stage in STRONG_STAGES else cheap
+    prompt = f"""Ты работаешь внутри Content OS Таты. Выполни только роль {stage}.
+Не публикуй ничего и не имитируй выполненные проверки. Если данных не хватает,
+верни явный статус BLOCKED и коротко перечисли, чего не хватает. Не раскрывай
+личные данные клиентов. Соблюдай приложенный протокол роли. Ответ должен быть
+законченным рабочим артефактом на русском языке, без служебных рассуждений.
+
+ЗАДАНИЕ:
+{json.dumps(request, ensure_ascii=False, indent=2)}
+
+ПРЕДЫДУЩИЕ РЕЗУЛЬТАТЫ:
+{prior_artifacts(request)}
+
+ПРОТОКОЛ РОЛИ:
+{stage_instructions(stage)}
+"""
+    content = call_gemini(model, prompt, stage in SEARCH_STAGES)
+    print(json.dumps({"content": content, "model": model}, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()
