@@ -50,13 +50,43 @@ class Telegram(unittest.TestCase):
             app.event("asset", 1, "stage.completed", {"stage": "plan06", "label": "[06 PLAN]"})
             send = [v for m, v in self.calls if m == "sendMessage" and v.get("message_thread_id") == ["12"]]
             self.assertEqual(len(send), 1)
-            self.assertIn("Предложение для решения", send[0]["text"][0])
+            self.assertIn("План собран в техническом формате", send[0]["text"][0])
             row = app.db.execute("SELECT status FROM telegram_deliveries ORDER BY event_id DESC LIMIT 1").fetchone()
             self.assertEqual(row["status"], "sent")
             self.assertNotIn("super-secret", json.dumps(self.calls))
             app.event("asset", 1, "gate.waiting", {"gate": "gate1", "label": "[GATE]"})
             decisions = [v for m, v in self.calls if m == "sendMessage" and v.get("message_thread_id") == ["17"]]
             self.assertEqual(len(decisions), 1)
+
+    @patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "super-secret"}, clear=False)
+    def test_human_plan_is_split_by_day_and_technical_appendix_is_hidden(self):
+        with patch("urllib.request.urlopen", self.urlopen):
+            app = self.app(); app.init()
+            artifact = self.root / "plan.txt"
+            artifact.write_text("""ПЛАН ДЛЯ ТАТЫ
+НЕДЕЛЯ: 30.11–06.12
+КРАТКО: одна связная неделя.
+ДЕНЬ: ПОНЕДЕЛЬНИК
+ТЕМА: Отдых
+ФОРМАТ: Reels
+ГЛАВНАЯ МЫСЛЬ: отдых не награда.
+ЧТО НУЖНО ОТ ТАТЫ: записать видео.
+ЗАПАСНОЙ ВАРИАНТ: текст.
+ДЕНЬ: ВТОРНИК
+ТЕМА: Границы
+ФОРМАТ: карусель
+ГЛАВНАЯ МЫСЛЬ: назвать приоритет.
+ЧТО НУЖНО ОТ ТАТЫ: ничего.
+ЗАПАСНОЙ ВАРИАНТ: готовый визуал.
+ЧТО НУЖНО УТВЕРДИТЬ
+Темы и форматы.
+ТЕХНИЧЕСКОЕ ПРИЛОЖЕНИЕ
+READINESS TABLE SECRET""")
+            app.event("asset", 1, "stage.completed", {"stage": "plan06", "path": str(artifact)})
+        sent = [v["text"][0] for m, v in self.calls if m == "sendMessage"]
+        self.assertTrue(any("ПОНЕДЕЛЬНИК" in value for value in sent))
+        self.assertTrue(any("ВТОРНИК" in value for value in sent))
+        self.assertFalse(any("READINESS TABLE" in value for value in sent))
 
     @patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "super-secret"}, clear=False)
     def test_auth_duplicate_approve_reject_and_status(self):

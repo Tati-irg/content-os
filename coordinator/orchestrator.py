@@ -298,9 +298,23 @@ class Orchestrator:
             if stage == "research":
                 parts = ["✅ <b>Исследование готово</b>\nРоли 01–05 завершили проверку. Результат автоматически передан в «План недели». Про полный технический отчёт спрашивать не нужно — он сохранён под капотом."]
             elif stage == "plan06":
-                match = re.search(r"### 15\. GATE 1 PACKAGE\s*(.*?)(?:\n---|\Z)", content, re.DOTALL)
-                summary = (match.group(1).strip() if match else content[:2800]).strip()
-                parts = ["📋 <b>Предложение для решения</b>\n\n" + html.escape(summary)]
+                human = content.split("ТЕХНИЧЕСКОЕ ПРИЛОЖЕНИЕ", 1)[0].strip()
+                if "ПЛАН ДЛЯ ТАТЫ" in human:
+                    human = human.split("ПЛАН ДЛЯ ТАТЫ", 1)[1].strip()
+                    blocks = re.split(r"(?=^ДЕНЬ:\s*)", human, flags=re.MULTILINE)
+                    intro = blocks[0].strip()
+                    parts = ["📋 <b>План недели — коротко</b>\n\n" + html.escape(intro)] if intro else []
+                    for block in blocks[1:]:
+                        block = block.strip()
+                        for offset in range(0, len(block), 3300):
+                            parts.append("📅 " + html.escape(block[offset:offset + 3300]))
+                else:
+                    match = re.search(r"### 15\. GATE 1 PACKAGE\s*(.*?)(?:\n---|\Z)", content, re.DOTALL)
+                    if match:
+                        summary = match.group(1).strip()
+                        parts = ["📋 <b>Предложение для решения</b>\n\n" + html.escape(summary)]
+                    else:
+                        parts = ["⚠️ <b>План собран в техническом формате</b>\nЯ не показываю тебе служебную таблицу. Верни план на правку словами: «Покажи по дням человеческим языком». Система пересоберёт его."]
             elif stage in {"text07", "text07_final"}:
                 chunks = [content[i:i+3300] for i in range(0, len(content), 3300)] or ["Текст не получен."]
                 parts = ["✍️ <b>Текст на чтение и согласование</b>"] + [html.escape(x) for x in chunks]
