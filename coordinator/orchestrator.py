@@ -121,8 +121,15 @@ class Orchestrator:
             with urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=30) as response:
                 result = json.loads(response.read())
         except urllib.error.HTTPError as exc:
-            # Never include the token-bearing URL or response body in errors/events.
-            raise ValueError(f"Telegram API {method} failed with HTTP {exc.code}") from None
+            # Telegram's description is safe to log; never include the token-bearing URL.
+            description = ""
+            try:
+                body = json.loads(exc.read())
+                description = str(body.get("description", ""))[:300]
+            except (ValueError, UnicodeDecodeError):
+                pass
+            suffix = f": {description}" if description else ""
+            raise ValueError(f"Telegram API {method} failed with HTTP {exc.code}{suffix}") from None
         except urllib.error.URLError as exc:
             raise ValueError(f"Telegram API {method} unavailable: {exc.reason}") from None
         if not result.get("ok"):
@@ -267,13 +274,19 @@ class Orchestrator:
         return {"bot": {"id": me.get("id"), "username": me.get("username")}, "topics": found}
 
     def serve(self, interval=2):
+        last_error = None
+        print("Content OS coordinator started; Telegram polling is active", flush=True)
         while True:
             try:
                 self.telegram_poll_once()
                 self.run_until_blocked()
-            except (OSError, ValueError, urllib.error.URLError):
+                last_error = None
+            except (OSError, ValueError, urllib.error.URLError) as exc:
                 # A temporary Telegram/network failure must not kill the worker.
-                pass
+                message = f"Coordinator loop error: {exc}"
+                if message != last_error:
+                    print(message, file=sys.stderr, flush=True)
+                    last_error = message
             time.sleep(interval)
 
     def enqueue(self, asset, revision, stage, delay=0):
