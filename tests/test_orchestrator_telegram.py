@@ -49,7 +49,7 @@ class Telegram(unittest.TestCase):
             app.event("asset", 1, "stage.completed", {"stage": "plan06", "label": "[06 PLAN]"})
             send = [v for m, v in self.calls if m == "sendMessage" and v.get("message_thread_id") == ["12"]]
             self.assertEqual(len(send), 1)
-            self.assertIn("[06 PLAN]", send[0]["text"][0])
+            self.assertIn("Предложение для решения", send[0]["text"][0])
             row = app.db.execute("SELECT status FROM telegram_deliveries ORDER BY event_id DESC LIMIT 1").fetchone()
             self.assertEqual(row["status"], "sent")
             self.assertNotIn("super-secret", json.dumps(self.calls))

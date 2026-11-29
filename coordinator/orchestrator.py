@@ -151,27 +151,49 @@ class Orchestrator:
 
     def telegram_deliver(self, event_id, event):
         thread, topic = self.telegram_topic(event)
-        label = event.get("label") or LABELS.get(event.get("stage"), "[SYSTEM]")
-        lines = [f"<b>{html.escape(label)}</b>",
-                 f"event: <code>{html.escape(str(event['event']))}</code>"]
-        if event.get("asset_id"):
-            lines.append(f"asset: <code>{html.escape(str(event['asset_id']))}</code>")
-        for key in ("stage", "gate", "decision", "status", "error", "path", "sha256"):
-            if event.get(key) is not None:
-                value = str(event[key])
-                # Keep notifications compact and avoid splitting inside escaped HTML entities.
-                if len(value) > 350:
-                    value = value[:347] + "..."
-                lines.append(f"{html.escape(key)}: <code>{html.escape(value)}</code>")
-        text_value = "\n".join(lines)
-        parts = [text_value]
-        if event.get("event") == "stage.completed" and event.get("path"):
-            artifact = Path(event["path"])
+        kind, asset = event.get("event"), str(event.get("asset_id") or "")
+        hidden = {"system.initialized", "asset.submitted", "telegram.command",
+                  "job.retry", "stage.skipped"}
+        if kind in hidden:
+            return
+        parts = []
+        if kind == "stage.completed":
+            stage = event.get("stage")
+            content = ""
+            artifact = Path(event.get("path", ""))
             if artifact.is_file():
                 content = artifact.read_text(encoding="utf-8").strip()
-                if content:
-                    escaped = html.escape(content)
-                    parts.extend(escaped[i:i+3500] for i in range(0, len(escaped), 3500))
+            if stage == "research":
+                parts = ["✅ <b>Исследование готово</b>\nРоли 01–05 завершили проверку. Результат автоматически передан в «План недели». Про полный технический отчёт спрашивать не нужно — он сохранён под капотом."]
+            elif stage == "plan06":
+                match = re.search(r"### 15\. GATE 1 PACKAGE\s*(.*?)(?:\n---|\Z)", content, re.DOTALL)
+                summary = (match.group(1).strip() if match else content[:2800]).strip()
+                parts = ["📋 <b>Предложение для решения</b>\n\n" + html.escape(summary)]
+            elif stage in {"text07", "text07_final"}:
+                chunks = [content[i:i+3300] for i in range(0, len(content), 3300)] or ["Текст не получен."]
+                parts = ["✍️ <b>Текст на чтение и согласование</b>"] + [html.escape(x) for x in chunks]
+            elif stage == "factcheck08":
+                chunks = [content[i:i+3300] for i in range(0, len(content), 3300)] or ["Проверка не получена."]
+                parts = ["🔬 <b>Проверка науки</b>"] + [html.escape(x) for x in chunks]
+            elif stage == "visual09":
+                chunks = [content[i:i+3300] for i in range(0, len(content), 3300)] or ["Визуал не получен."]
+                parts = ["🎨 <b>Визуал на согласование</b>"] + [html.escape(x) for x in chunks]
+            else:
+                parts = ["✅ <b>Этап завершён</b>\nМатериал продолжил движение по конвейеру."]
+        elif kind == "gate.waiting":
+            gate = str(event.get("gate"))
+            names = {"gate1": "концепцию", "gate_text": "точный текст",
+                     "gate2": "готовый пакет", "release": "выпуск"}
+            target = names.get(gate, "результат")
+            parts = [f"⏸ <b>Нужно решение Таты</b>\nПроверь {target} в соответствующей теме.\n\nОдобрить:\n<code>/approve {html.escape(asset)} {html.escape(gate)} утверждаю</code>\n\nВернуть на правку:\n<code>/reject {html.escape(asset)} {html.escape(gate)} напиши, что изменить</code>"]
+        elif kind == "job.dead_letter":
+            error = html.escape(str(event.get("error", "Неизвестная ошибка"))[:700])
+            parts = [f"⚠️ <b>Работа остановлена</b>\nЭтап: {html.escape(str(event.get('stage', '')))}\nПричина: {error}"]
+        elif kind == "gate.decided":
+            decision = "одобрено" if event.get("decision") == "approved" else "возвращено на правку"
+            parts = [f"✅ <b>Решение принято:</b> {decision}.\nСистема выполняет следующий шаг автоматически."]
+        else:
+            return
         for number, part in enumerate(parts):
             exists = self.db.execute("SELECT status FROM telegram_deliveries WHERE event_id=? AND part=?", (event_id, number)).fetchone()
             if exists and exists["status"] == "sent":
@@ -253,7 +275,12 @@ class Orchestrator:
             self.event(response.get("id") if isinstance(response, dict) else None, response.get("revision") if isinstance(response, dict) else None,
                        "telegram.command", {"update_id": update_id, "status": status, "reason": reason, "user_id": user_id})
             if response is not None:
-                compact = json.dumps({"ok": True, "state": response.get("state"), "asset_id": response.get("id")}, ensure_ascii=False)
+                if reason == "new":
+                    compact = f"✅ Принято в работу. Номер материала: {response.get('id')}"
+                elif reason in {"approve", "reject"}:
+                    compact = "✅ Решение принято. Следующий шаг запущен автоматически."
+                else:
+                    compact = f"Статус материала {response.get('id')}: {response.get('state')}"
                 values = {"chat_id": self.telegram_chat_id, "text": compact}
                 if message.get("message_thread_id") is not None:
                     values["message_thread_id"] = message["message_thread_id"]
