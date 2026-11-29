@@ -453,7 +453,29 @@ class Orchestrator:
                 self.enqueue(asset, rev, STAGES[STAGES.index(gate)+1])
                 self.db.execute("UPDATE assets SET state=?,updated_at=? WHERE id=?", (f"{gate}_approved", now(), asset))
         else:
-            self.db.execute("UPDATE assets SET state=?,updated_at=? WHERE id=?", (f"{gate}_rejected", now(), asset))
+            restart = {"gate1": "plan06", "gate_text": "text07", "gate2": "visual09"}.get(gate)
+            if restart:
+                new_rev = rev + 1
+                payload = json.loads(row["input_json"])
+                feedback = payload.setdefault("tata_feedback", [])
+                feedback.append({"gate": gate, "note": note, "revision": rev})
+                keep_before = STAGES.index(restart)
+                preserved = self.db.execute(
+                    "SELECT stage,path,sha256 FROM artifacts WHERE asset_id=? AND revision=? AND status='current'",
+                    (asset, rev),
+                ).fetchall()
+                self.db.execute("UPDATE artifacts SET status='stale' WHERE asset_id=? AND revision=?", (asset, rev))
+                self.db.execute("UPDATE jobs SET status='stale' WHERE asset_id=? AND revision=? AND status IN ('queued','waiting','running')", (asset, rev))
+                self.db.execute("UPDATE assets SET revision=?,state='revising',input_json=?,updated_at=? WHERE id=?",
+                                (new_rev, json.dumps(payload, ensure_ascii=False), now(), asset))
+                for item in preserved:
+                    if item["stage"] in STAGES and STAGES.index(item["stage"]) < keep_before:
+                        self.db.execute("""INSERT INTO artifacts(asset_id,revision,stage,path,sha256,status,created_at)
+                          VALUES(?,?,?,?,?,'current',?)""",
+                          (asset, new_rev, item["stage"], item["path"], item["sha256"], now()))
+                self.enqueue(asset, new_rev, restart)
+            else:
+                self.db.execute("UPDATE assets SET state=?,updated_at=? WHERE id=?", (f"{gate}_rejected", now(), asset))
         self.event(asset, rev, "gate.decided", {"gate": gate, "decision": decision, "actor": actor, "note": note, "label": "[GATE]"})
         return self.status(asset)
 

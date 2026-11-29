@@ -79,7 +79,10 @@ class Telegram(unittest.TestCase):
             app.run_until_blocked()
             self.updates = [{"update_id": 5, "message": {"chat": {"id": -1001}, "from": {"id": 42}, "text": "/reject a gate_text needs work"}}]
             app.telegram_poll_once()
-            self.assertEqual(app.status("a")["state"], "gate_text_rejected")
+            revised = app.status("a")
+            self.assertEqual(revised["revision"], 2)
+            self.assertEqual(revised["state"], "revising")
+            self.assertEqual(revised["jobs"][0]["stage"], "text07")
 
 
 if __name__ == "__main__": unittest.main()
