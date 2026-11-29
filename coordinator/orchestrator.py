@@ -326,18 +326,32 @@ class Orchestrator:
                                                       (f"waiting_{gate}",)).fetchall()
                         else:
                             waiting = []
-                        if len(waiting) != 1:
+                        if len(waiting) != 1 and gate:
+                            rejected = self.db.execute("SELECT * FROM assets WHERE state=? ORDER BY updated_at DESC",
+                                                       (f"{gate}_rejected",)).fetchall()
+                            if len(rejected) == 1:
+                                response = self.redo(rejected[0]["id"], transcript)
+                                status, reason = "handled", "voice_feedback"
+                                reply_text = f"🎙 Голосовые правки приняты. Запущена новая редакция:\n{transcript[:700]}"
+                                waiting = []
+                            else:
+                                raise ValueError("Не нашла один текущий материал для этого голосового")
+                        if response is not None:
+                            pass
+                        elif len(waiting) != 1:
                             raise ValueError("Не нашла один текущий материал для этого голосового")
-                        if not gate:
-                            gate = str(waiting[0]["state"]).removeprefix("waiting_")
-                        approve = bool(re.search(r"\b(утверждаю|одобряю|согласна)\b", transcript, re.I))
-                        if gate == "release" and approve:
-                            raise ValueError("Выпуск подтверждается только текстовой командой")
-                        response = self.decide(waiting[0]["id"], gate,
-                                               "approved" if approve else "rejected",
-                                               f"telegram_voice:{user_id}", transcript)
-                        status, reason = "handled", "voice_feedback"
-                    reply_text = f"🎙 Голосовое принято и расшифровано:\n{transcript[:700]}"
+                        else:
+                            if not gate:
+                                gate = str(waiting[0]["state"]).removeprefix("waiting_")
+                            approve = bool(re.search(r"\b(утверждаю|одобряю|согласна)\b", transcript, re.I))
+                            if gate == "release" and approve:
+                                raise ValueError("Выпуск подтверждается только текстовой командой")
+                            response = self.decide(waiting[0]["id"], gate,
+                                                   "approved" if approve else "rejected",
+                                                   f"telegram_voice:{user_id}", transcript)
+                            status, reason = "handled", "voice_feedback"
+                    if not reply_text:
+                        reply_text = f"🎙 Голосовое принято и расшифровано:\n{transcript[:700]}"
                 except ValueError as exc:
                     status, reason = "rejected", str(exc)
                     reply_text = f"⚠️ Голосовое расшифровано не было применено: {exc}"
