@@ -295,7 +295,9 @@ class Orchestrator:
             artifact = Path(event.get("path", ""))
             if artifact.is_file():
                 content = artifact.read_text(encoding="utf-8").strip()
-            if stage == "research":
+            if stage == "plan06" and event.get("internal_repair"):
+                parts = ["✅ <b>Служебная передача исправлена</b>\nУтверждённые темы сохранены. План автоматически снова передан автору текстов. Тате ничего делать не нужно."]
+            elif stage == "research":
                 parts = ["✅ <b>Исследование готово</b>\nРоли 01–05 завершили проверку. Результат автоматически передан в «План недели». Про полный технический отчёт спрашивать не нужно — он сохранён под капотом."]
             elif stage == "plan06":
                 human = content.split("ТЕХНИЧЕСКОЕ ПРИЛОЖЕНИЕ", 1)[0].strip()
@@ -640,16 +642,70 @@ class Orchestrator:
                 return {"status": "blocked", "asset_id": asset, "gate": stage}
             self.event(asset, rev, "stage.started", {"stage": stage})
             path, digest = self._adapter(asset, rev, stage)
+            content = path.read_text(encoding="utf-8")
+            blocked_handoff = stage in {"text07", "text07_final"} and re.search(
+                r"(?im)^\s*(?:STATUS:\s*)?BLOCKED\b|HANDOFF REJECTED", content
+            )
+            if blocked_handoff:
+                self.db.execute(
+                    "UPDATE jobs SET status='done',lease_owner=NULL,lease_until=NULL,updated_at=? WHERE id=?",
+                    (now(), job["id"]),
+                )
+                asset_row = self.db.execute("SELECT * FROM assets WHERE id=?", (asset,)).fetchone()
+                payload = json.loads(asset_row["input_json"])
+                previous_repair = payload.get("internal_handoff_repair") or {}
+                if int(previous_repair.get("attempt", 0)) >= 1:
+                    self.db.execute(
+                        "UPDATE assets SET state='internal_handoff_blocked',updated_at=? WHERE id=?",
+                        (now(), asset),
+                    )
+                    self.event(asset, rev, "handoff.blocked", {"from_stage": stage})
+                    return {"status": "blocked", "asset_id": asset, "stage": stage}
+                new_rev = rev + 1
+                payload["internal_handoff_repair"] = {
+                    "attempt": 1,
+                    "approved_plan_must_be_preserved": True,
+                    "reason": content[:4000],
+                }
+                preserved = self.db.execute(
+                    "SELECT stage,path,sha256 FROM artifacts WHERE asset_id=? AND revision=? AND status='current'",
+                    (asset, rev),
+                ).fetchall()
+                self.db.execute("UPDATE artifacts SET status='stale' WHERE asset_id=? AND revision=?", (asset, rev))
+                self.db.execute(
+                    "UPDATE jobs SET status='stale' WHERE asset_id=? AND revision=? AND status IN ('queued','waiting','running')",
+                    (asset, rev),
+                )
+                self.db.execute(
+                    "UPDATE assets SET revision=?,state='repairing_handoff',input_json=?,updated_at=? WHERE id=?",
+                    (new_rev, json.dumps(payload, ensure_ascii=False), now(), asset),
+                )
+                for item in preserved:
+                    if item["stage"] in {"research", "plan06"}:
+                        self.db.execute(
+                            """INSERT INTO artifacts(asset_id,revision,stage,path,sha256,status,created_at)
+                            VALUES(?,?,?,?,?,'current',?)""",
+                            (asset, new_rev, item["stage"], item["path"], item["sha256"], now()),
+                        )
+                self.enqueue(asset, new_rev, "plan06")
+                self.event(asset, new_rev, "handoff.repairing", {"from_stage": stage})
+                return {"status": "repairing", "asset_id": asset, "stage": "plan06"}
             self.db.execute("UPDATE jobs SET status='done',lease_owner=NULL,lease_until=NULL,updated_at=? WHERE id=?", (now(), job["id"]))
             row = self.db.execute("SELECT factcheck_required FROM assets WHERE id=?", (asset,)).fetchone()
             index = STAGES.index(stage) + 1
             next_stage = STAGES[index]
+            internal_repair = False
+            if stage == "plan06":
+                current = self.db.execute("SELECT input_json FROM assets WHERE id=?", (asset,)).fetchone()
+                internal_repair = bool(json.loads(current["input_json"]).get("internal_handoff_repair"))
+                if internal_repair:
+                    next_stage = "text07"
             if next_stage == "factcheck08" and not row["factcheck_required"]:
                 self.event(asset, rev, "stage.skipped", {"stage": "factcheck08", "reason": "not required"})
                 next_stage = "text07_final"
             self.enqueue(asset, rev, next_stage)
             self.db.execute("UPDATE assets SET state=?,updated_at=? WHERE id=?", (f"{stage}_done", now(), asset))
-            self.event(asset, rev, "stage.completed", {"stage": stage, "label": LABELS.get(stage, "[SYSTEM]"), "path": str(path), "sha256": digest})
+            self.event(asset, rev, "stage.completed", {"stage": stage, "label": LABELS.get(stage, "[SYSTEM]"), "path": str(path), "sha256": digest, "internal_repair": internal_repair})
             return {"status": "done", "asset_id": asset, "stage": stage, "sha256": digest}
         except Exception as exc:
             terminal = job["attempts"] >= job["max_attempts"]

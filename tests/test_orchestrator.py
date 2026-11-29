@@ -72,6 +72,22 @@ class Flow(unittest.TestCase):
         self.assertEqual(self.call("run-once")["status"], "dead")
         self.assertEqual(self.call("status", "bad")["state"], "dead_letter")
 
+    def test_blocked_writer_gets_one_automatic_plan_handoff_repair(self):
+        script = self.root / "blocked.py"
+        script.write_text(
+            "import json\nprint(json.dumps({'content':'STATUS: BLOCKED\\nHANDOFF REJECTED'}))\n"
+        )
+        config = self.root / "config.json"
+        config.write_text(json.dumps({"commands": {"text07": [sys.executable, str(script)]}}))
+        self.call("submit", "repair", "fixture")
+        self.call("run-until-blocked")
+        self.call("approve", "repair", "gate1", "--actor", "human")
+        result = self.call("run-until-blocked")
+        status = self.call("status", "repair")
+        self.assertEqual(result["last"]["status"], "blocked")
+        self.assertEqual(status["state"], "internal_handoff_blocked")
+        self.assertEqual(status["revision"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()
