@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import html
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -149,6 +150,43 @@ class Orchestrator:
         topics = self.config.get("telegram", {}).get("topics", {})
         return topics.get(key), key
 
+    def telegram_transcribe_voice(self, voice):
+        file_info = self.telegram_call("getFile", {"file_id": voice["file_id"]})
+        file_path = file_info.get("file_path")
+        if not file_path:
+            raise ValueError("Telegram не вернул голосовой файл")
+        token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+        url = f"https://api.telegram.org/file/bot{token}/{file_path}"
+        try:
+            with urllib.request.urlopen(url, timeout=60) as response:
+                audio = response.read(20 * 1024 * 1024 + 1)
+        except (urllib.error.HTTPError, urllib.error.URLError):
+            raise ValueError("Не удалось скачать голосовое из Telegram") from None
+        if len(audio) > 20 * 1024 * 1024:
+            raise ValueError("Голосовое слишком большое")
+        key = os.environ.get("GEMINI_API_KEY", "").strip()
+        if not key:
+            raise ValueError("Не подключена расшифровка голосовых")
+        model = os.environ.get("GEMINI_MODEL_CHEAP", "gemini-3.1-flash-lite")
+        endpoint = os.environ.get("GEMINI_API_BASE", "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
+        api_url = f"{endpoint}/models/{urllib.parse.quote(model, safe='')}:generateContent?key={urllib.parse.quote(key)}"
+        mime = voice.get("mime_type") or "audio/ogg"
+        body = {"contents": [{"parts": [
+            {"text": "Точно расшифруй голосовое Таты на русском. Верни только текст правок, без комментариев."},
+            {"inline_data": {"mime_type": mime, "data": base64.b64encode(audio).decode("ascii")}},
+        ]}]}
+        request = urllib.request.Request(api_url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(request, timeout=180) as response:
+                result = json.loads(response.read())
+        except urllib.error.HTTPError as exc:
+            raise ValueError(f"Не удалось расшифровать голосовое: Google HTTP {exc.code}") from None
+        parts = (((result.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+        transcript = "\n".join(x.get("text", "") for x in parts if x.get("text")).strip()
+        if not transcript:
+            raise ValueError("Не удалось распознать речь в голосовом")
+        return transcript
+
     def telegram_deliver(self, event_id, event):
         thread, topic = self.telegram_topic(event)
         kind, asset = event.get("event"), str(event.get("asset_id") or "")
@@ -255,13 +293,54 @@ class Orchestrator:
             chat_id = str((message.get("chat") or {}).get("id", ""))
             user_id = str((message.get("from") or {}).get("id", ""))
             text_value = message.get("text", "")
+            voice = message.get("voice")
             match = command.fullmatch(text_value.strip())
             status, reason = "ignored", "unsupported_message"
-            response = None
+            response, reply_text = None, None
             if chat_id != str(self.telegram_chat_id):
                 reason = "wrong_chat"
             elif user_id not in self.allowed_telegram_users():
                 reason = "unauthorized_user"
+            elif voice:
+                try:
+                    transcript = self.telegram_transcribe_voice(voice)
+                    thread = message.get("message_thread_id")
+                    topics = self.config.get("telegram", {}).get("topics", {})
+                    topic = next((name for name, value in topics.items() if value == thread), None)
+                    if topic == "research":
+                        asset = f"tg-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}-{update_id}"
+                        response = self.submit(asset, datetime.now(timezone.utc).strftime("C%Y-%m-%d"),
+                                               {"brief": transcript, "source": "telegram_voice",
+                                                "message_id": message.get("message_id")}, True,
+                                               f"telegram:{update_id}")
+                        status, reason = "handled", "new_voice"
+                    else:
+                        gate_by_topic = {"plan06": "gate1", "text07": "gate_text",
+                                         "factcheck08": "gate_text", "visual09": "gate2",
+                                         "publication/gates": "gate2"}
+                        gate = gate_by_topic.get(topic)
+                        if topic == "decisions":
+                            waiting = self.db.execute("SELECT * FROM assets WHERE state LIKE 'waiting_%' ORDER BY updated_at DESC").fetchall()
+                        elif gate:
+                            waiting = self.db.execute("SELECT * FROM assets WHERE state=? ORDER BY updated_at DESC",
+                                                      (f"waiting_{gate}",)).fetchall()
+                        else:
+                            waiting = []
+                        if len(waiting) != 1:
+                            raise ValueError("Не нашла один текущий материал для этого голосового")
+                        if not gate:
+                            gate = str(waiting[0]["state"]).removeprefix("waiting_")
+                        approve = bool(re.search(r"\b(утверждаю|одобряю|согласна)\b", transcript, re.I))
+                        if gate == "release" and approve:
+                            raise ValueError("Выпуск подтверждается только текстовой командой")
+                        response = self.decide(waiting[0]["id"], gate,
+                                               "approved" if approve else "rejected",
+                                               f"telegram_voice:{user_id}", transcript)
+                        status, reason = "handled", "voice_feedback"
+                    reply_text = f"🎙 Голосовое принято и расшифровано:\n{transcript[:700]}"
+                except ValueError as exc:
+                    status, reason = "rejected", str(exc)
+                    reply_text = f"⚠️ Голосовое расшифровано не было применено: {exc}"
             elif not match:
                 reason = "invalid_command"
             else:
@@ -291,10 +370,12 @@ class Orchestrator:
             self.db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('telegram_update_id',?)", (str(update_id),))
             self.event(response.get("id") if isinstance(response, dict) else None, response.get("revision") if isinstance(response, dict) else None,
                        "telegram.command", {"update_id": update_id, "status": status, "reason": reason, "user_id": user_id})
-            if response is not None:
-                if reason == "new":
+            if response is not None or reply_text:
+                if reply_text:
+                    compact = reply_text
+                elif reason in {"new", "new_voice"}:
                     compact = f"✅ Принято в работу. Номер материала: {response.get('id')}"
-                elif reason in {"approve", "reject", "redo"}:
+                elif reason in {"approve", "reject", "redo", "voice_feedback"}:
                     compact = "✅ Решение принято. Следующий шаг запущен автоматически."
                 else:
                     compact = f"Статус материала {response.get('id')}: {response.get('state')}"
