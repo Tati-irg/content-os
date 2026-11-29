@@ -88,8 +88,14 @@ def call_gemini(model: str, prompt: str, use_search: bool) -> str:
         with urllib.request.urlopen(req, timeout=240) as response:
             result = json.loads(response.read())
     except urllib.error.HTTPError as exc:
-        # Never include a token-bearing URL or provider response in logs.
-        raise RuntimeError(f"Gemini returned HTTP {exc.code}") from None
+        message = ""
+        try:
+            payload = json.loads(exc.read())
+            message = str((payload.get("error") or {}).get("message", ""))
+        except (ValueError, UnicodeDecodeError):
+            pass
+        message = message.replace(key, "[secret]")[:500]
+        raise RuntimeError(f"Gemini returned HTTP {exc.code}: {message}") from None
     except urllib.error.URLError as exc:
         raise RuntimeError(f"Gemini is unavailable: {exc.reason}") from None
     parts = (((result.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
@@ -105,7 +111,7 @@ def main() -> None:
     args = parser.parse_args()
     request = json.load(sys.stdin)
     stage = args.stage
-    cheap = os.environ.get("GEMINI_MODEL_CHEAP", "gemini-3.5-flash-lite")
+    cheap = os.environ.get("GEMINI_MODEL_CHEAP", "gemini-3.1-flash-lite")
     strong = os.environ.get("GEMINI_MODEL_STRONG", "gemini-3.1-pro-preview")
     model = strong if stage in STRONG_STAGES else cheap
     prompt = f"""Ты работаешь внутри Content OS Таты. Выполни только роль {stage}.
@@ -123,7 +129,11 @@ def main() -> None:
 ПРОТОКОЛ РОЛИ:
 {stage_instructions(stage)}
 """
-    content = call_gemini(model, prompt, stage in SEARCH_STAGES)
+    try:
+        content = call_gemini(model, prompt, stage in SEARCH_STAGES)
+    except Exception as exc:
+        print(f"Gemini adapter error: {exc}", file=sys.stderr)
+        raise SystemExit(1)
     print(json.dumps({"content": content, "model": model}, ensure_ascii=False))
 
 
