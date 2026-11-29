@@ -488,7 +488,7 @@ def main():
         elif args.command == "status": result = app.status(args.asset_id)
         elif args.command == "telegram-poll-once": result = app.telegram_poll_once()
         elif args.command == "telegram-discover": result = app.telegram_discover()
-        elif args.command == "serve": app.serve(args.interval); return
+        elif args.command == "serve": app.init(); app.serve(args.interval); return
         else: result = app.events(args.asset_id)
         emit(result)
     except (OSError, ValueError, sqlite3.Error, json.JSONDecodeError) as exc:
