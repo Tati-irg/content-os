@@ -57,6 +57,8 @@ class Telegram(unittest.TestCase):
             app.event("asset", 1, "gate.waiting", {"gate": "gate1", "label": "[GATE]"})
             decisions = [v for m, v in self.calls if m == "sendMessage" and v.get("message_thread_id") == ["17"]]
             self.assertEqual(len(decisions), 1)
+            self.assertIn("Утверждаю план", decisions[0]["text"][0])
+            self.assertNotIn("/approve", decisions[0]["text"][0])
 
     @patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "super-secret"}, clear=False)
     def test_human_plan_is_split_by_day_and_technical_appendix_is_hidden(self):
