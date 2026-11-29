@@ -153,7 +153,7 @@ class Orchestrator:
         thread, topic = self.telegram_topic(event)
         kind, asset = event.get("event"), str(event.get("asset_id") or "")
         hidden = {"system.initialized", "asset.submitted", "telegram.command",
-                  "job.retry", "stage.skipped"}
+                  "job.retry", "stage.skipped", "gate.decided"}
         if kind in hidden:
             return
         parts = []
@@ -189,9 +189,22 @@ class Orchestrator:
         elif kind == "job.dead_letter":
             error = html.escape(str(event.get("error", "Неизвестная ошибка"))[:700])
             parts = [f"⚠️ <b>Работа остановлена</b>\nЭтап: {html.escape(str(event.get('stage', '')))}\nПричина: {error}"]
-        elif kind == "gate.decided":
-            decision = "одобрено" if event.get("decision") == "approved" else "возвращено на правку"
-            parts = [f"✅ <b>Решение принято:</b> {decision}.\nСистема выполняет следующий шаг автоматически."]
+        elif kind == "stage.started":
+            stage = event.get("stage")
+            messages = {
+                "research": "🔎 Началось исследование.",
+                "plan06": "📋 План недели собирает предложение.",
+                "text07": "✍️ Текст пишется или переписывается.",
+                "factcheck08": "🔬 Проверка науки сверяет утверждения.",
+                "text07_final": "✍️ Автор вносит правки после проверки науки.",
+                "visual09": "🎨 Собирается визуал.",
+                "audit": "🔍 Идёт финальная проверка пакета.",
+                "package": "📦 Собирается пакет на согласование.",
+            }
+            if stage in messages:
+                parts = [messages[stage]]
+            else:
+                return
         else:
             return
         for number, part in enumerate(parts):
@@ -403,6 +416,7 @@ class Orchestrator:
                 self.db.execute("UPDATE assets SET state=?,updated_at=? WHERE id=?", (f"waiting_{stage}", now(), asset))
                 self.event(asset, rev, "gate.waiting", {"gate": stage, "label": "[GATE]"})
                 return {"status": "blocked", "asset_id": asset, "gate": stage}
+            self.event(asset, rev, "stage.started", {"stage": stage})
             path, digest = self._adapter(asset, rev, stage)
             self.db.execute("UPDATE jobs SET status='done',lease_owner=NULL,lease_until=NULL,updated_at=? WHERE id=?", (now(), job["id"]))
             row = self.db.execute("SELECT factcheck_required FROM assets WHERE id=?", (asset,)).fetchone()
