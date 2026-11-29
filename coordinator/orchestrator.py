@@ -243,7 +243,8 @@ class Orchestrator:
         command = re.compile(
             r"^/(approve|reject)\s+([A-Za-z0-9_-]+)\s+(gate1|gate_text|gate2|release)(?:\s+(.{1,500}))?$"
             r"|^/status\s+([A-Za-z0-9_-]+)$"
-            r"|^/new\s+(.{3,3000})$",
+            r"|^/new\s+(.{3,3000})$"
+            r"|^/redo\s+([A-Za-z0-9_-]+)(?:\s+(.{1,500}))?$",
             re.DOTALL,
         )
         for update in updates:
@@ -265,7 +266,10 @@ class Orchestrator:
                 reason = "invalid_command"
             else:
                 try:
-                    if match.group(6):
+                    if match.group(7):
+                        response = self.redo(match.group(7), match.group(8) or "Исправить по последнему решению Таты")
+                        status, reason = "handled", "redo"
+                    elif match.group(6):
                         brief = match.group(6).strip()
                         asset = f"tg-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}-{update_id}"
                         response = self.submit(
@@ -290,7 +294,7 @@ class Orchestrator:
             if response is not None:
                 if reason == "new":
                     compact = f"✅ Принято в работу. Номер материала: {response.get('id')}"
-                elif reason in {"approve", "reject"}:
+                elif reason in {"approve", "reject", "redo"}:
                     compact = "✅ Решение принято. Следующий шаг запущен автоматически."
                 else:
                     compact = f"Статус материала {response.get('id')}: {response.get('state')}"
@@ -491,6 +495,34 @@ class Orchestrator:
             else:
                 self.db.execute("UPDATE assets SET state=?,updated_at=? WHERE id=?", (f"{gate}_rejected", now(), asset))
         self.event(asset, rev, "gate.decided", {"gate": gate, "decision": decision, "actor": actor, "note": note, "label": "[GATE]"})
+        return self.status(asset)
+
+    def redo(self, asset, note):
+        """Resume a material stopped by an older rejected-gate implementation."""
+        row = self.db.execute("SELECT * FROM assets WHERE id=?", (asset,)).fetchone()
+        if not row:
+            raise ValueError("unknown asset")
+        gate = str(row["state"]).removesuffix("_rejected")
+        restart = {"gate1": "plan06", "gate_text": "text07", "gate2": "visual09"}.get(gate)
+        if not restart or row["state"] != f"{gate}_rejected":
+            raise ValueError("material is not awaiting a rejected-gate redo")
+        rev, new_rev = row["revision"], row["revision"] + 1
+        payload = json.loads(row["input_json"])
+        payload.setdefault("tata_feedback", []).append({"gate": gate, "note": note, "revision": rev})
+        keep_before = STAGES.index(restart)
+        preserved = self.db.execute(
+            "SELECT stage,path,sha256 FROM artifacts WHERE asset_id=? AND revision=? AND status='current'",
+            (asset, rev),
+        ).fetchall()
+        self.db.execute("UPDATE artifacts SET status='stale' WHERE asset_id=? AND revision=?", (asset, rev))
+        self.db.execute("UPDATE assets SET revision=?,state='revising',input_json=?,updated_at=? WHERE id=?",
+                        (new_rev, json.dumps(payload, ensure_ascii=False), now(), asset))
+        for item in preserved:
+            if item["stage"] in STAGES and STAGES.index(item["stage"]) < keep_before:
+                self.db.execute("""INSERT INTO artifacts(asset_id,revision,stage,path,sha256,status,created_at)
+                  VALUES(?,?,?,?,?,'current',?)""",
+                  (asset, new_rev, item["stage"], item["path"], item["sha256"], now()))
+        self.enqueue(asset, new_rev, restart)
         return self.status(asset)
 
     def revise(self, asset, payload):
