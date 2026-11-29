@@ -21,9 +21,9 @@ import urllib.request
 import uuid
 import re
 
-STAGES = ("research", "plan06", "gate1", "text07", "factcheck08", "text07_final",
+STAGES = ("research", "gate_research", "plan06", "gate1", "text07", "factcheck08", "text07_final",
           "gate_text", "visual09", "audit", "package", "gate2", "release")
-GATES = {"gate1", "gate_text", "gate2", "release"}
+GATES = {"gate_research", "gate1", "gate_text", "gate2", "release"}
 LABELS = {"plan06": "[06 PLAN]", "text07": "[07 TEXT]", "text07_final": "[07 TEXT]",
           "factcheck08": "[08 FACTCHECK]", "visual09": "[09 VISUAL]"}
 
@@ -143,7 +143,9 @@ class Orchestrator:
 
     def telegram_topic(self, event):
         stage = event.get("stage") or event.get("gate")
-        if stage in GATES:
+        if stage == "gate_research":
+            key = "research"
+        elif stage in GATES:
             key = "decisions"
         elif stage in ("text07", "text07_final"):
             key = "text07"
@@ -244,7 +246,25 @@ class Orchestrator:
         if not value:
             raise ValueError("Пустое сообщение")
         new_case = topic == "visual09" and bool(re.match(r"^\s*новый\s+кейс\b", value, re.I))
-        if topic == "research" or new_case:
+        if topic == "research":
+            waiting = self.db.execute(
+                "SELECT * FROM assets WHERE state='waiting_gate_research' ORDER BY updated_at DESC LIMIT 1"
+            ).fetchall()
+            if waiting and re.search(r"\b(да|отправ(?:ить|ляй)|в\s+план)\b", value, re.I) and not re.search(r"\b(нет|не\s+отправ)\b", value, re.I):
+                response = self.decide(waiting[0]["id"], "gate_research", "approved",
+                                       f"{source}:{user_id}", value)
+                return response, "approve"
+            if waiting and re.search(r"\b(нет|не\s+отправ|оставь\s+в\s+находках)\b", value, re.I):
+                response = self.decide(waiting[0]["id"], "gate_research", "rejected",
+                                       f"{source}:{user_id}", value)
+                return response, "reject"
+            asset = f"tg-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}-{update_id}"
+            payload = {"brief": value, "source": source, "message_id": message_id,
+                       "research_plan_confirmation_required": True}
+            response = self.submit(asset, datetime.now(timezone.utc).strftime("C%Y-%m-%d"),
+                                   payload, True, f"telegram:{update_id}")
+            return response, "new"
+        if new_case:
             asset = f"tg-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}-{update_id}"
             payload = {"brief": value, "source": source, "message_id": message_id}
             if new_case:
@@ -298,7 +318,17 @@ class Orchestrator:
             if stage == "plan06" and event.get("internal_repair"):
                 parts = ["✅ <b>Служебная передача исправлена</b>\nУтверждённые темы сохранены. План автоматически снова передан автору текстов. Тате ничего делать не нужно."]
             elif stage == "research":
-                parts = ["✅ <b>Исследование готово</b>\nРоли 01–05 завершили проверку. Результат автоматически передан в «План недели». Про полный технический отчёт спрашивать не нужно — он сохранён под капотом."]
+                summary = ""
+                if "ВЫВОД ДЛЯ ТАТЫ" in content:
+                    summary = content.split("ВЫВОД ДЛЯ ТАТЫ", 1)[1]
+                    summary = summary.split("ТЕХНИЧЕСКИЙ ОТЧЁТ", 1)[0].strip()
+                if event.get("requires_plan_confirmation"):
+                    lead = "✅ <b>Находка исследована</b>"
+                    tail = "\n\nСледующим сообщением я спрошу, отправлять ли её в «План недели»."
+                else:
+                    lead = "✅ <b>Исследование готово</b>"
+                    tail = "\n\nРезультат автоматически передан в «План недели»."
+                parts = [lead + ("\n\n" + html.escape(summary[:3000]) if summary else "") + tail]
             elif stage == "plan06":
                 human = content.split("ТЕХНИЧЕСКОЕ ПРИЛОЖЕНИЕ", 1)[0].strip()
                 if "ПЛАН ДЛЯ ТАТЫ" in human:
@@ -359,6 +389,8 @@ class Orchestrator:
         elif kind == "gate.waiting":
             gate = str(event.get("gate"))
             instructions = {
+                "gate_research": ("Исследование находки завершено.", "«Исследования и находки»",
+                                  "Если тема нужна для контент-плана, напиши: «Да, в план». Если пока не нужна — напиши: «Нет, оставить в находках»."),
                 "gate1": ("План готов для твоего решения.", "«План недели»",
                           "Если всё подходит, напиши там: «Утверждаю план». Если нет — напиши или надиктуй правки."),
                 "gate_text": ("Текст готов для твоего решения.", "«Тексты и одобрения»",
@@ -430,7 +462,7 @@ class Orchestrator:
         updates = self.telegram_call("getUpdates", {"offset": offset, "timeout": 0, "allowed_updates": '["message"]'})
         handled = []
         command = re.compile(
-            r"^/(approve|reject)\s+([A-Za-z0-9_-]+)\s+(gate1|gate_text|gate2|release)(?:\s+(.{1,500}))?$"
+            r"^/(approve|reject)\s+([A-Za-z0-9_-]+)\s+(gate_research|gate1|gate_text|gate2|release)(?:\s+(.{1,500}))?$"
             r"|^/status\s+([A-Za-z0-9_-]+)$"
             r"|^/new\s+(.{3,3000})$"
             r"|^/redo\s+([A-Za-z0-9_-]+)(?:\s+(.{1,500}))?$",
@@ -721,6 +753,9 @@ class Orchestrator:
             row = self.db.execute("SELECT factcheck_required FROM assets WHERE id=?", (asset,)).fetchone()
             index = STAGES.index(stage) + 1
             next_stage = STAGES[index]
+            payload = json.loads(self.db.execute("SELECT input_json FROM assets WHERE id=?", (asset,)).fetchone()["input_json"])
+            if stage == "research" and not payload.get("research_plan_confirmation_required"):
+                next_stage = "plan06"
             internal_repair = False
             if stage == "plan06":
                 current = self.db.execute("SELECT input_json FROM assets WHERE id=?", (asset,)).fetchone()
@@ -732,7 +767,7 @@ class Orchestrator:
                 next_stage = "text07_final"
             self.enqueue(asset, rev, next_stage)
             self.db.execute("UPDATE assets SET state=?,updated_at=? WHERE id=?", (f"{stage}_done", now(), asset))
-            self.event(asset, rev, "stage.completed", {"stage": stage, "label": LABELS.get(stage, "[SYSTEM]"), "path": str(path), "sha256": digest, "internal_repair": internal_repair})
+            self.event(asset, rev, "stage.completed", {"stage": stage, "label": LABELS.get(stage, "[SYSTEM]"), "path": str(path), "sha256": digest, "internal_repair": internal_repair, "requires_plan_confirmation": bool(payload.get("research_plan_confirmation_required"))})
             return {"status": "done", "asset_id": asset, "stage": stage, "sha256": digest}
         except Exception as exc:
             terminal = job["attempts"] >= job["max_attempts"]
@@ -794,7 +829,8 @@ class Orchestrator:
                           (asset, new_rev, item["stage"], item["path"], item["sha256"], now()))
                 self.enqueue(asset, new_rev, restart)
             else:
-                self.db.execute("UPDATE assets SET state=?,updated_at=? WHERE id=?", (f"{gate}_rejected", now(), asset))
+                state = "research_saved_not_planned" if gate == "gate_research" else f"{gate}_rejected"
+                self.db.execute("UPDATE assets SET state=?,updated_at=? WHERE id=?", (state, now(), asset))
         self.event(asset, rev, "gate.decided", {"gate": gate, "decision": decision, "actor": actor, "note": note, "label": "[GATE]"})
         return self.status(asset)
 

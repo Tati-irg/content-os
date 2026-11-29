@@ -219,6 +219,16 @@ READINESS TABLE SECRET""")
         self.assertEqual(result["updates"][0]["reason"], "new")
         payload = json.loads(app.db.execute("SELECT input_json FROM assets").fetchone()[0])
         self.assertIn("откладывают отдых", payload["brief"])
+        self.assertTrue(payload["research_plan_confirmation_required"])
+        app.run_until_blocked()
+        self.assertEqual(response_state := app.db.execute(
+            "SELECT state FROM assets ORDER BY created_at LIMIT 1"
+        ).fetchone()[0], "waiting_gate_research")
+        approved, approval_route = app.telegram_apply_topic_text(
+            "research", "Да, в план", "42", 32, 12
+        )
+        self.assertEqual(approval_route, "approve")
+        self.assertEqual(approved["state"], "gate_research_approved")
 
         response, routed = app.telegram_apply_topic_text(
             "visual09", "Новый кейс. Женщина не разрешает себе отдыхать", "42", 31, 11,
