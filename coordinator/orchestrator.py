@@ -261,12 +261,12 @@ class Orchestrator:
                 "SELECT * FROM assets WHERE state LIKE 'waiting_%' ORDER BY updated_at DESC"
             ).fetchall()
         elif gate:
-            waiting = self.db.execute("SELECT * FROM assets WHERE state=? ORDER BY updated_at DESC",
+            waiting = self.db.execute("SELECT * FROM assets WHERE state=? ORDER BY updated_at DESC LIMIT 1",
                                       (f"waiting_{gate}",)).fetchall()
         else:
             raise ValueError("Эта ветка пока не принимает рабочие сообщения")
-        if len(waiting) != 1 and gate:
-            rejected = self.db.execute("SELECT * FROM assets WHERE state=? ORDER BY updated_at DESC",
+        if not waiting and gate:
+            rejected = self.db.execute("SELECT * FROM assets WHERE state=? ORDER BY updated_at DESC LIMIT 1",
                                        (f"{gate}_rejected",)).fetchall()
             if len(rejected) == 1:
                 return self.redo(rejected[0]["id"], value), "feedback"

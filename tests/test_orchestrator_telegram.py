@@ -160,5 +160,19 @@ READINESS TABLE SECRET""")
         ).fetchone()[0])
         self.assertEqual(case_payload["content_kind"], "composite_case")
 
+    def test_topic_feedback_uses_latest_material_when_old_waiting_items_exist(self):
+        app = self.app(); app.init()
+        app.submit("old", "c", {"brief": "old"}, False)
+        app.run_until_blocked()
+        app.submit("new", "c", {"brief": "new"}, False)
+        app.run_until_blocked()
+        response, routed = app.telegram_apply_topic_text(
+            "plan06", "Покажи по дням человеческим языком", "42", 40, 12
+        )
+        self.assertEqual(routed, "feedback")
+        self.assertEqual(response["id"], "new")
+        self.assertEqual(response["revision"], 2)
+        self.assertEqual(app.status("old")["state"], "waiting_gate1")
+
 
 if __name__ == "__main__": unittest.main()
