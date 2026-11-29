@@ -316,8 +316,11 @@ class Orchestrator:
                     else:
                         parts = ["⚠️ <b>План собран в техническом формате</b>\nЯ не показываю тебе служебную таблицу. Верни план на правку словами: «Покажи по дням человеческим языком». Система пересоберёт его."]
             elif stage in {"text07", "text07_final"}:
-                chunks = [content[i:i+3300] for i in range(0, len(content), 3300)] or ["Текст не получен."]
-                parts = ["✍️ <b>Текст на чтение и согласование</b>"] + [html.escape(x) for x in chunks]
+                if re.search(r"(?im)^\s*(?:STATUS:\s*)?BLOCKED\b|HANDOFF REJECTED", content):
+                    parts = ["🔄 <b>Внутренняя передача возвращена планировщику</b>\nАвтору не хватило служебных данных для всех дней. Это не текст для чтения и не просьба к Тате. Ничего делать не нужно."]
+                else:
+                    chunks = [content[i:i+3300] for i in range(0, len(content), 3300)] or ["Текст не получен."]
+                    parts = ["✍️ <b>Текст на чтение и согласование</b>"] + [html.escape(x) for x in chunks]
             elif stage == "factcheck08":
                 chunks = [content[i:i+3300] for i in range(0, len(content), 3300)] or ["Проверка не получена."]
                 parts = ["🔬 <b>Проверка науки</b>"] + [html.escape(x) for x in chunks]
@@ -589,8 +592,13 @@ class Orchestrator:
     def _adapter(self, asset, revision, stage):
         row = self.db.execute("SELECT * FROM assets WHERE id=?", (asset,)).fetchone()
         prior = [dict(x) for x in self.db.execute("SELECT stage,path,sha256 FROM artifacts WHERE asset_id=? AND revision=? AND status='current' ORDER BY id", (asset, revision))]
+        decisions = [dict(x) for x in self.db.execute(
+            "SELECT gate,decision,actor,note,created_at FROM decisions WHERE asset_id=? ORDER BY id",
+            (asset,),
+        )]
         request = {"asset_id": asset, "cycle_id": row["cycle_id"], "revision": revision,
-                   "stage": stage, "input": json.loads(row["input_json"]), "artifacts": prior}
+                   "stage": stage, "input": json.loads(row["input_json"]),
+                   "artifacts": prior, "human_decisions": decisions}
         command = self.config.get("commands", {}).get(stage)
         if command:
             result = subprocess.run(command if isinstance(command, list) else shlex.split(command),

@@ -91,6 +91,20 @@ READINESS TABLE SECRET""")
         self.assertFalse(any("READINESS TABLE" in value for value in sent))
 
     @patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "super-secret"}, clear=False)
+    def test_blocked_writer_handoff_is_not_shown_as_a_text(self):
+        with patch("urllib.request.urlopen", self.urlopen):
+            app = self.app(); app.init()
+            artifact = self.root / "text07.txt"
+            artifact.write_text(
+                "STATUS: BLOCKED\nHANDOFF REJECTED\nCORE PROBLEM missing",
+                encoding="utf-8",
+            )
+            app.event("asset", 1, "stage.completed", {"stage": "text07", "path": str(artifact)})
+            sent = [v["text"][0] for m, v in self.calls if m == "sendMessage"]
+            self.assertTrue(any("Ничего делать не нужно" in value for value in sent))
+            self.assertFalse(any("CORE PROBLEM missing" in value for value in sent))
+
+    @patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "super-secret"}, clear=False)
     def test_auth_duplicate_approve_reject_and_status(self):
         with patch("urllib.request.urlopen", self.urlopen):
             app = self.app(); app.init(); app.submit("a", "c", {"brief": "x"}, False)
