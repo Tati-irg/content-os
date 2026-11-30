@@ -214,6 +214,24 @@ class Flow(unittest.TestCase):
         self.assertEqual(status["state"], "repairing_plan_format")
         self.assertEqual(status["revision"], 2)
 
+    def test_gemini_402_pauses_without_dead_letter(self):
+        script = self.root / "billing.py"
+        script.write_text(
+            "import sys\nsys.stderr.write('Gemini returned HTTP 402: prepayment credits are depleted')\nsys.exit(1)\n"
+        )
+        config = self.root / "config.json"
+        config.write_text(json.dumps({"max_attempts": 1, "commands": {
+            "research": [sys.executable, str(script)]
+        }}))
+        app = Orchestrator(self.root, config)
+        app.init()
+        app.submit("billing", "c1", {"topic": "fixture"}, False)
+        result = app.run_once()
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(app.status("billing")["state"], "waiting_funds")
+        job = app.db.execute("SELECT status,attempts FROM jobs WHERE asset_id='billing'").fetchone()
+        self.assertEqual((job["status"], job["attempts"]), ("queued", 0))
+
 
 if __name__ == "__main__":
     unittest.main()

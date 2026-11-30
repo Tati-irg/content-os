@@ -621,6 +621,12 @@ class Orchestrator:
         elif kind == "job.dead_letter":
             error = html.escape(str(event.get("error", "Неизвестная ошибка"))[:700])
             parts = [f"⚠️ <b>Работа остановлена</b>\nЭтап: {html.escape(str(event.get('stage', '')))}\nПричина: {error}"]
+        elif kind == "billing.waiting":
+            parts = [
+                "💳 <b>Работа поставлена на паузу: закончился баланс Gemini</b>\n"
+                "Все материалы сохранены. После пополнения система сама продолжит с остановленного этапа. "
+                "Повторно отправлять задание не нужно."
+            ]
         elif kind == "visual.blocked":
             reason = str(event.get("reason", ""))
             if "TEXT ON FACE" in reason:
@@ -847,6 +853,7 @@ class Orchestrator:
             self.ensure_telegram_topic("reading", "Почитать")
         except ValueError as exc:
             print(f"Reading topic setup error: {exc}", file=sys.stderr, flush=True)
+        self.resume_billing_paused_jobs()
         self.recover_interrupted_jobs()
         self.resume_blocked_visuals()
         self.resume_technical_plans()
@@ -935,6 +942,27 @@ class Orchestrator:
             self.enqueue(asset, new_rev, "visual09")
             resumed += 1
         return resumed
+
+    def resume_billing_paused_jobs(self):
+        """Move legacy Gemini 402 dead letters into a quiet periodic retry queue."""
+        rows = self.db.execute(
+            """SELECT j.*,a.state AS asset_state FROM jobs j JOIN assets a ON a.id=j.asset_id
+               WHERE j.status='dead' AND
+               (j.last_error LIKE '%HTTP 402%' OR j.last_error LIKE '%prepayment credits%')"""
+        ).fetchall()
+        for job in rows:
+            self.db.execute(
+                """UPDATE jobs SET status='queued',attempts=0,available_at=?,last_error=NULL,
+                   lease_owner=NULL,lease_until=NULL,updated_at=? WHERE id=?""",
+                (now(), now(), job["id"]),
+            )
+            self.db.execute(
+                "UPDATE assets SET state='waiting_funds',updated_at=? WHERE id=?",
+                (now(), job["asset_id"]),
+            )
+        if rows:
+            print(f"Resumed {len(rows)} billing-paused job(s)", flush=True)
+        return len(rows)
 
     def resume_technical_plans(self):
         """Remove an unreadable plan from Gate 1 and repair it under the hood."""
@@ -1340,6 +1368,24 @@ class Orchestrator:
             self.event(asset, rev, "stage.completed", {"stage": stage, "label": LABELS.get(stage, "[SYSTEM]"), "path": str(path), "sha256": digest, "internal_repair": internal_repair, "direct_text": direct_text, "requires_plan_confirmation": bool(payload.get("research_plan_confirmation_required"))})
             return {"status": "done", "asset_id": asset, "stage": stage, "sha256": digest}
         except Exception as exc:
+            error = str(exc)
+            billing_paused = "HTTP 402" in error or "prepayment credits" in error.lower()
+            if billing_paused:
+                previous = self.db.execute("SELECT state FROM assets WHERE id=?", (asset,)).fetchone()["state"]
+                self.db.execute(
+                    """UPDATE jobs SET status='queued',attempts=0,available_at=?,lease_owner=NULL,
+                       lease_until=NULL,last_error=?,updated_at=? WHERE id=?""",
+                    ((datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(),
+                     error, now(), job["id"]),
+                )
+                self.db.execute(
+                    "UPDATE assets SET state='waiting_funds',updated_at=? WHERE id=?",
+                    (now(), asset),
+                )
+                if previous != "waiting_funds":
+                    self.event(asset, rev, "billing.waiting", {"stage": stage})
+                return {"status": "blocked", "asset_id": asset, "stage": stage,
+                        "error": "Gemini balance depleted"}
             terminal = job["attempts"] >= job["max_attempts"]
             delay = min(300, 2 ** max(0, job["attempts"] - 1))
             self.db.execute("""UPDATE jobs SET status=?,available_at=?,lease_owner=NULL,lease_until=NULL,
