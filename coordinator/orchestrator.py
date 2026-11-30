@@ -750,13 +750,13 @@ class Orchestrator:
         resumed = 0
         for row in rows:
             payload = json.loads(row["input_json"])
-            if int(payload.get("visual_autoresume_version", 0)) >= 6:
+            if int(payload.get("visual_autoresume_version", 0)) >= 7:
                 continue
             asset, old_rev, new_rev = row["id"], row["revision"], row["revision"] + 1
-            payload["visual_autoresume_version"] = 6
+            payload["visual_autoresume_version"] = 7
             payload.pop("internal_visual_repair", None)
             payload.setdefault("system_notes", []).append(
-                "Повтори полный недельный визуал по готовому тексту. Каждая карусель должна содержать 7–10 содержательных слайдов. Не придумывай и не дописывай смысл за автора."
+                "Повтори полный недельный визуал по готовому тексту. Перенеси все подготовленные автором слайды строго один к одному и в том же порядке: не объединяй и не сокращай их. Каждая карусель должна содержать 7–10 слайдов. Не придумывай смысл за автора."
             )
             preserved = self.db.execute(
                 "SELECT stage,path,sha256 FROM artifacts WHERE asset_id=? AND revision=? AND status='current'",
@@ -898,12 +898,15 @@ class Orchestrator:
                     payload = json.loads(asset_row["input_json"])
                     previous_repair = payload.get("internal_visual_repair") or {}
                     repair_attempt = int(previous_repair.get("attempt", 0))
-                    repair_limit = 1
+                    structural_slide_error = bool(re.search(
+                        r"must contain 7–10 meaningful slides; got [0-6]", visual_error
+                    ))
+                    repair_limit = 3 if structural_slide_error else 1
                     if repair_attempt < repair_limit:
                         new_rev = rev + 1
                         payload["internal_visual_repair"] = {
                             "attempt": repair_attempt + 1,
-                            "instruction": "Исправь только указанные рендером нарушения и пересобери полный недельный комплект по готовому тексту. Каждая карусель — 7–10 содержательных слайдов. Не добавляй новый смысл за автора. Текст не пересекается с лицом; лицо не затемнять.",
+                            "instruction": "Исправь только указанные рендером нарушения и пересобери полный недельный комплект. Для каждой карусели перенеси подготовленные автором блоки слайдов строго один к одному: не объединяй, не сокращай и не добавляй новый смысл. Должно получиться 7–10 слайдов. Текст не пересекается с лицом; лицо не затемнять.",
                             "renderer_feedback": visual_error[-1600:],
                         }
                         preserved = self.db.execute(
