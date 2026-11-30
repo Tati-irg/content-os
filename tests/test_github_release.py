@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -8,6 +9,21 @@ from coordinator.github_release import queue_autopost
 
 
 class GithubRelease(unittest.TestCase):
+    def test_default_repository_matches_token_owner(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            video = root / "reel.mp4"; video.write_bytes(b"video")
+            cover = root / "cover.jpg"; cover.write_bytes(b"cover")
+            replies = [
+                {"object": {"sha": "parent"}}, {"tree": {"sha": "base"}},
+                {"sha": "v"}, {"sha": "c"}, {"sha": "m"}, {"sha": "tree"},
+                {"sha": "commit"}, {}, {},
+            ]
+            with patch.dict(os.environ, {}, clear=True), \
+                 patch("coordinator.github_release._call", side_effect=replies) as call:
+                queue_autopost("slot", video, cover, "caption", "gate", token="secret")
+            self.assertIn("/repos/redkova13-ai/content-os/", call.call_args_list[0].args[1])
+
     def test_commits_atomic_bundle_then_dispatches(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)

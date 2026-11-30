@@ -38,7 +38,7 @@ def queue_autopost(slot_id, video, cover, caption, gate2, token=None, repository
     """Commit video, cover and manifest together, then dispatch the autopost workflow."""
     token = (token or os.environ.get("CONTENT_OS_GITHUB_TOKEN") or "").strip()
     repository = (repository or os.environ.get("CONTENT_OS_GITHUB_REPOSITORY")
-                  or "Tati-irg/content-os").strip()
+                  or "redkova13-ai/content-os").strip()
     if not token:
         raise ValueError("В Railway не задан CONTENT_OS_GITHUB_TOKEN")
     video, cover = Path(video), Path(cover)
