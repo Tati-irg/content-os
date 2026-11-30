@@ -77,7 +77,7 @@ def prior_artifacts(request: dict) -> str:
     return "".join(blocks)
 
 
-def call_gemini(model: str, prompt: str, use_search: bool) -> str:
+def call_gemini(model: str, prompt: str, use_search: bool) -> tuple[str, dict]:
     key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not key:
         raise ValueError("GEMINI_API_KEY is required")
@@ -114,7 +114,13 @@ def call_gemini(model: str, prompt: str, use_search: bool) -> str:
     text = "\n".join(p.get("text", "") for p in parts if p.get("text"))
     if not text.strip():
         raise RuntimeError("Gemini returned no text")
-    return text.strip()
+    usage = result.get("usageMetadata") or {}
+    search_queries = 0
+    for candidate in result.get("candidates") or []:
+        grounding = candidate.get("groundingMetadata") or {}
+        search_queries += len(grounding.get("webSearchQueries") or [])
+    usage["webSearchQueryCount"] = search_queries
+    return text.strip(), usage
 
 
 def main() -> None:
@@ -334,11 +340,11 @@ visual_specs строго один к одному и в том же поряд�
 {stage_instructions(stage)}
 """
     try:
-        content = call_gemini(model, prompt, stage in SEARCH_STAGES)
+        content, usage = call_gemini(model, prompt, stage in SEARCH_STAGES)
     except Exception as exc:
         print(f"Gemini adapter error: {exc}", file=sys.stderr)
         raise SystemExit(1)
-    print(json.dumps({"content": content, "model": model}, ensure_ascii=False))
+    print(json.dumps({"content": content, "model": model, "usage": usage}, ensure_ascii=False))
 
 
 if __name__ == "__main__":

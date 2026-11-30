@@ -149,11 +149,11 @@ READINESS TABLE SECRET""")
             )
             app.event("asset", 1, "stage.completed", {"stage": "factcheck08", "path": str(artifact)})
             sent = [v["text"][0] for m, v in self.calls if m == "sendMessage"]
-            self.assertTrue(any("Тате ничего делать не нужно" in value for value in sent))
+            self.assertFalse(sent)
             self.assertFalse(any("CLAIMS LIST" in value for value in sent))
 
     @patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "super-secret"}, clear=False)
-    def test_first_draft_stays_internal_and_science_sends_only_summary(self):
+    def test_first_draft_and_science_stay_internal(self):
         with patch("urllib.request.urlopen", self.urlopen):
             app = self.app(); app.init()
             draft = self.root / "draft.txt"
@@ -169,7 +169,7 @@ READINESS TABLE SECRET""")
             )
             app.event("asset", 1, "stage.completed", {"stage": "factcheck08", "path": str(science)})
             sent = [v["text"][0] for m, v in self.calls if m == "sendMessage"]
-            self.assertTrue(any("Фраза А заменена на Б" in value for value in sent))
+            self.assertFalse(sent)
             self.assertFalse(any("CLAIMS LIST SECRET" in value for value in sent))
 
     @patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "super-secret"}, clear=False)

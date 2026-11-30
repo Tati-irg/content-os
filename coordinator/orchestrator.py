@@ -92,6 +92,13 @@ class Orchestrator:
           update_id INTEGER PRIMARY KEY, message_id INTEGER NOT NULL,
           media_group_id TEXT, kind TEXT NOT NULL, telegram_file_id TEXT NOT NULL,
           local_path TEXT NOT NULL, caption TEXT NOT NULL, created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS ai_usage(
+          id INTEGER PRIMARY KEY AUTOINCREMENT, asset_id TEXT, revision INTEGER,
+          stage TEXT NOT NULL, model TEXT NOT NULL, prompt_tokens INTEGER NOT NULL DEFAULT 0,
+          output_tokens INTEGER NOT NULL DEFAULT 0, total_tokens INTEGER NOT NULL DEFAULT 0,
+          cached_tokens INTEGER NOT NULL DEFAULT 0, thinking_tokens INTEGER NOT NULL DEFAULT 0,
+          search_queries INTEGER NOT NULL DEFAULT 0, estimated_usd REAL,
+          created_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
         """)
         self.event(None, None, "system.initialized", {"database": str(self.db_path)})
@@ -118,6 +125,65 @@ class Orchestrator:
                 # A temporary network failure must never roll back or kill the workflow.
                 print(f"Telegram delivery deferred for event {cursor.lastrowid}: {exc}",
                       file=sys.stderr, flush=True)
+
+    def record_ai_usage(self, asset, revision, stage, model, usage):
+        """Persist one successful Gemini call for later budget analysis."""
+        prompt = int(usage.get("promptTokenCount") or 0)
+        output = int(usage.get("candidatesTokenCount") or 0)
+        total = int(usage.get("totalTokenCount") or (prompt + output))
+        cached = int(usage.get("cachedContentTokenCount") or 0)
+        thinking = int(usage.get("thoughtsTokenCount") or 0)
+        searches = int(usage.get("webSearchQueryCount") or 0)
+        estimated = None
+        raw_prices = os.environ.get("GEMINI_PRICING_USD_PER_MILLION", "").strip()
+        if raw_prices:
+            try:
+                prices = json.loads(raw_prices).get(model, {})
+                estimated = (
+                    prompt * float(prices.get("input", 0))
+                    + output * float(prices.get("output", 0))
+                    + searches * 1_000_000 * float(prices.get("search", 0))
+                ) / 1_000_000
+            except (ValueError, TypeError, AttributeError):
+                estimated = None
+        self.db.execute(
+            """INSERT INTO ai_usage(asset_id,revision,stage,model,prompt_tokens,output_tokens,
+               total_tokens,cached_tokens,thinking_tokens,search_queries,estimated_usd,created_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (asset, revision, stage, model, prompt, output, total, cached, thinking,
+             searches, estimated, now()),
+        )
+
+    def ai_usage_summary(self, days=30):
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        return [dict(row) for row in self.db.execute(
+            """SELECT stage,model,COUNT(*) AS calls,SUM(prompt_tokens) AS prompt_tokens,
+               SUM(output_tokens) AS output_tokens,SUM(total_tokens) AS total_tokens,
+               SUM(search_queries) AS search_queries,SUM(estimated_usd) AS estimated_usd
+               FROM ai_usage WHERE created_at>=? GROUP BY stage,model ORDER BY stage,model""",
+            (cutoff,),
+        ).fetchall()]
+
+    def ai_usage_report(self, days=30):
+        rows = self.ai_usage_summary(days)
+        if not rows:
+            return "📊 Журнал расходов пока пуст. Учёт начинается с последнего обновления системы."
+        calls = sum(int(row["calls"] or 0) for row in rows)
+        tokens = sum(int(row["total_tokens"] or 0) for row in rows)
+        searches = sum(int(row["search_queries"] or 0) for row in rows)
+        known_cost = sum(float(row["estimated_usd"] or 0) for row in rows)
+        lines = [f"📊 Расход Gemini за последние {days} дней:",
+                 f"• запросов: {calls}", f"• токенов: {tokens:,}".replace(",", " "),
+                 f"• поисковых запросов: {searches}"]
+        if any(row["estimated_usd"] is not None for row in rows):
+            lines.append(f"• расчётная стоимость: ${known_cost:.4f}")
+        lines.append("\nПо этапам:")
+        for row in rows:
+            lines.append(
+                f"• {row['stage']}: {row['calls']} запр., "
+                f"{int(row['total_tokens'] or 0):,} токенов".replace(",", " ")
+            )
+        return "\n".join(lines)
 
     @property
     def telegram_enabled(self):
@@ -486,6 +552,15 @@ class Orchestrator:
     def telegram_deliver(self, event_id, event):
         thread, topic = self.telegram_topic(event)
         kind, asset = event.get("event"), str(event.get("asset_id") or "")
+        if asset and event.get("revision") is not None:
+            current = self.db.execute("SELECT revision FROM assets WHERE id=?", (asset,)).fetchone()
+            if current and int(event["revision"]) != int(current["revision"]):
+                self.db.execute(
+                    """UPDATE telegram_deliveries SET status='superseded',updated_at=?
+                       WHERE event_id=? AND status IN ('pending','failed')""",
+                    (now(), event_id),
+                )
+                return
         hidden = {"system.initialized", "asset.submitted", "telegram.command",
                   "job.retry", "stage.skipped", "gate.decided"}
         if kind in hidden:
@@ -557,16 +632,7 @@ class Orchestrator:
                         for offset in range(0, len(block), 3300):
                             parts.append(html.escape(block[offset:offset + 3300]))
             elif stage == "factcheck08":
-                if re.search(r"(?im)^\s*(?:STATUS:\s*)?BLOCKED\b|Чего не хватает для проведения фактчека", content):
-                    parts = ["🔄 <b>Проверка науки ожидает готовый текст</b>\nМатериал автоматически возвращён на предыдущие этапы. Это внутреннее сообщение — Тате ничего делать не нужно."]
-                else:
-                    summary = ""
-                    if "СВОДКА ДЛЯ ТАТЫ" in content:
-                        summary = content.split("СВОДКА ДЛЯ ТАТЫ", 1)[1]
-                        summary = summary.split("ТЕХНИЧЕСКИЙ ОТЧЁТ", 1)[0].strip()
-                    if not summary:
-                        summary = "Материалы проверены и переданы автору для финальной редакции. Подробный служебный отчёт сохранён под капотом."
-                    parts = ["🔬 <b>Короткая сводка проверки науки</b>\n\n" + html.escape(summary[:3300])]
+                return
             elif stage == "visual09":
                 media = [item for item in (
                     sorted(artifact.parent.rglob("*.png")) + sorted(artifact.parent.rglob("*.jpg"))
@@ -637,25 +703,9 @@ class Orchestrator:
         elif kind == "visual.repairing":
             return
         elif kind == "workflow.returned_to_text":
-            parts = ["✍️ <b>Материал возвращён к текстам</b>\nПлан и темы сохранены. Тексты всей недели переписываются, затем автоматически пройдут проверку науки. Старый визуал больше не используется."]
+            return
         elif kind == "stage.started":
-            stage = event.get("stage")
-            if stage in {"text07", "factcheck08", "text07_final"}:
-                return
-            messages = {
-                "research": "🔎 Началось исследование.",
-                "plan06": "📋 План недели собирает предложение.",
-                "text07": "✍️ Текст пишется или переписывается.",
-                "factcheck08": "🔬 Проверка науки сверяет утверждения.",
-                "text07_final": "✍️ Автор вносит правки после проверки науки.",
-                "visual09": "🎨 Собирается визуал.",
-                "audit": "🔍 Идёт финальная проверка пакета.",
-                "package": "📦 Собирается пакет на согласование.",
-            }
-            if stage in messages:
-                parts = [messages[stage]]
-            else:
-                return
+            return
         else:
             return
         for number, part in enumerate(parts):
@@ -797,22 +847,26 @@ class Orchestrator:
                 except ValueError as exc:
                     status, reason = "rejected", str(exc)
             elif text_value.strip():
-                try:
-                    response, routed = self.telegram_apply_topic_text(
-                        topic, text_value, user_id, update_id, message.get("message_id"), "telegram_text"
-                    )
-                    status, reason = "handled", routed
-                    if routed == "new_case":
-                        reply_text = "✅ Новый кейс принят в работу. Сначала система подготовит исследование и концепцию."
-                    elif routed == "new_live":
-                        reply_text = "✅ Прямой эфир принят в работу. Подготовлю структуру, примеры и проверенный сценарий."
-                    elif routed == "feedback":
-                        reply_text = "✅ Правки приняты. Запущена новая редакция."
-                    elif routed == "return_to_text":
-                        reply_text = "✅ Материал возвращён к текстам. План сохранён; старый визуал отменён."
-                except ValueError as exc:
-                    status, reason = "rejected", str(exc)
-                    reply_text = f"⚠️ Сообщение не применено: {exc}"
+                if re.search(r"(?i)\b(расходы|затраты|журнал расходов|сколько потрачено)\b", text_value):
+                    status, reason = "handled", "usage_report"
+                    reply_text = self.ai_usage_report(30)
+                else:
+                    try:
+                        response, routed = self.telegram_apply_topic_text(
+                            topic, text_value, user_id, update_id, message.get("message_id"), "telegram_text"
+                        )
+                        status, reason = "handled", routed
+                        if routed == "new_case":
+                            reply_text = "✅ Новый кейс принят в работу. Сначала система подготовит исследование и концепцию."
+                        elif routed == "new_live":
+                            reply_text = "✅ Прямой эфир принят в работу. Подготовлю структуру, примеры и проверенный сценарий."
+                        elif routed == "feedback":
+                            reply_text = "✅ Правки приняты. Запущена новая редакция."
+                        elif routed == "return_to_text":
+                            reply_text = "✅ Материал возвращён к текстам. План сохранён; старый визуал отменён."
+                    except ValueError as exc:
+                        status, reason = "rejected", str(exc)
+                        reply_text = f"⚠️ Сообщение не применено: {exc}"
             else:
                 reason = "unsupported_message"
             self.db.execute("INSERT INTO telegram_updates(update_id,status,reason,created_at) VALUES(?,?,?,?)",
@@ -1165,6 +1219,10 @@ class Orchestrator:
                 raise RuntimeError(result.stderr.strip() or f"adapter exited {result.returncode}")
             response = json.loads(result.stdout)
             content = response.get("content")
+            self.record_ai_usage(
+                asset, revision, stage, str(response.get("model") or "unknown"),
+                response.get("usage") or {},
+            )
             if content is None and response.get("artifact"):
                 source = Path(response["artifact"]).resolve()
                 if not source.is_file():

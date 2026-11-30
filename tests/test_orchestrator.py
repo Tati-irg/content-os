@@ -232,6 +232,18 @@ class Flow(unittest.TestCase):
         job = app.db.execute("SELECT status,attempts FROM jobs WHERE asset_id='billing'").fetchone()
         self.assertEqual((job["status"], job["attempts"]), ("queued", 0))
 
+    def test_ai_usage_journal_groups_by_stage(self):
+        app = Orchestrator(self.root)
+        app.init()
+        app.record_ai_usage("a", 1, "plan06", "model-x", {
+            "promptTokenCount": 100, "candidatesTokenCount": 25,
+            "totalTokenCount": 125, "webSearchQueryCount": 2,
+        })
+        rows = app.ai_usage_summary()
+        self.assertEqual(rows[0]["calls"], 1)
+        self.assertEqual(rows[0]["total_tokens"], 125)
+        self.assertIn("plan06", app.ai_usage_report())
+
 
 if __name__ == "__main__":
     unittest.main()
