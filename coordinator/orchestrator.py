@@ -1010,6 +1010,14 @@ class Orchestrator:
                             "✅ Шаблон сохранён в библиотеку визуальных референсов."
                         )
                     except ValueError as exc:
+                        error = str(exc)
+                        if any(marker in error for marker in (
+                            "Telegram API", "Не удалось скачать файл", "Telegram не вернул файл",
+                        )):
+                            # Do not checkpoint a media update that Telegram did not deliver.
+                            # Keeping the old offset makes the same update eligible for the
+                            # next poll instead of silently losing the user's file.
+                            raise
                         status, reason = "rejected", str(exc)
                         reply_text = f"⚠️ Не удалось сохранить шаблон: {exc}"
             elif voice:

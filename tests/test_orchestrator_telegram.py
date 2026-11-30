@@ -262,6 +262,27 @@ READINESS TABLE SECRET""")
         self.assertTrue(Path(row["local_path"]).is_file())
 
     @patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "super-secret"}, clear=False)
+    def test_failed_media_download_is_not_checkpointed(self):
+        update = {"update_id": 21, "message": {"message_id": 10,
+          "message_thread_id": 15, "chat": {"id": -1001}, "from": {"id": 42},
+          "caption": "Готовый Reels на сегодня",
+          "video": {"file_id": "video", "mime_type": "video/mp4"}}}
+        app = self.app(); app.init()
+        with patch.object(app, "telegram_call", return_value=[update]), patch.object(
+            app, "telegram_save_visual_reference",
+            side_effect=ValueError("Не удалось скачать файл из Telegram"),
+        ):
+            with self.assertRaisesRegex(ValueError, "Не удалось скачать"):
+                app.telegram_poll_once()
+
+        self.assertIsNone(app.db.execute(
+            "SELECT 1 FROM telegram_updates WHERE update_id=21"
+        ).fetchone())
+        self.assertIsNone(app.db.execute(
+            "SELECT value FROM settings WHERE key='telegram_update_id'"
+        ).fetchone())
+
+    @patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "super-secret"}, clear=False)
     def test_plain_research_text_and_new_case_voice_route_without_commands(self):
         self.updates = [{"update_id": 30, "message": {"message_id": 10,
           "message_thread_id": 11, "chat": {"id": -1001}, "from": {"id": 42},
