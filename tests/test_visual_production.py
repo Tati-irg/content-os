@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from coordinator.visual_production import apply_face_autofix, parse_visual_payload, produce_visuals
+from coordinator.visual_production import apply_face_autofix, normalize_visual_spec, parse_visual_payload, produce_visuals
 
 
 class VisualProductionTest(unittest.TestCase):
@@ -45,6 +45,12 @@ class VisualProductionTest(unittest.TestCase):
         self.assertTrue(apply_face_autofix(spec, diagnostic))
         self.assertEqual(spec["slides"][0]["title_width"], 430)
         self.assertNotIn("photo", spec["slides"][1])
+
+    def test_normalizes_list_items_and_unknown_icons(self):
+        spec = {"slides": [{"layout": "list", "items": ["Первый", {"title": "Второй", "icon": "sparkle"}]}]}
+        normalize_visual_spec(spec)
+        self.assertEqual(spec["slides"][0]["items"][0], {"title": "Первый", "icon": "check"})
+        self.assertEqual(spec["slides"][0]["items"][1]["icon"], "check")
 
 
 if __name__ == "__main__":

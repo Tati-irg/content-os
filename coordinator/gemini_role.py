@@ -251,7 +251,10 @@ APPROVED_DRIVE_PHOTOBANK — это разрешённый каталог исх
 "body":"..."}]}}],"stories":[{"file":"day-1-story","photo":"FILE_ID",
 "label":"Короткая метка","text":"Короткий текст"}]}
 Допустимые layout: cover, text, list, quote, steps, cta. Для list нужны items,
-для quote — quote, для steps — steps. Создай отдельный visual_specs для каждого
+для quote — quote, для steps — steps. В list каждый item — объект с title и,
+при необходимости, text. Допустимые icon: moon, heart, bolt, user, users, msg,
+clock, layers, alert, target, home, brain, check, shield, eye, book. Создай
+отдельный visual_specs для каждого
 нужного карусельного материала или обложки Reels. Для каждой темы создай Stories.
 На фотообложке обязательно используй реальный file id из APPROVED_DRIVE_PHOTOBANK.
 На каждой фотообложке оставляй лицо полностью открытым: ни одна строка текста не

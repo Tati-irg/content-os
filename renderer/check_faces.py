@@ -29,6 +29,8 @@ for i, s in enumerate(slides, 1):
     ok = [f for f in faces(img) if f[0] > m and f[1] > m and f[0] + f[2] < w - m and f[1] + f[3] < h - m]
     if not ok:
         print(f'slide {i:02d} {s["photo"]}: NO FACE')
+        if s.get('layout') != 'cover':
+            print('AUTOFIX ' + json.dumps({'slide': i, 'action': 'remove_internal_photo'}, separators=(',', ':')))
         bad.append(i)
         continue
     x, y, fw, fh = max(ok, key=lambda f: f[2] * f[3])
@@ -51,11 +53,15 @@ for i, s in enumerate(slides, 1):
             ]
             side, left, width = max(choices, key=lambda choice: choice[2])
             if width >= 280:
-                print('AUTOFIX ' + json.dumps({
+                hint = {
                     'slide': i, 'action': 'move_cover_text', 'side': side,
                     'title_left': int(left), 'title_width': int(width),
                     'label_left': int(left), 'label_width': int(min(width, 500)),
-                }, separators=(',', ':')))
+                }
+                if s.get('title_left') is not None:
+                    hint['hide_cover_nav'] = True
+                    hint['title_size'] = min(int(s.get('title_size') or 90), 68)
+                print('AUTOFIX ' + json.dumps(hint, separators=(',', ':')))
         else:
             print('AUTOFIX ' + json.dumps({
                 'slide': i, 'action': 'remove_internal_photo',
@@ -69,6 +75,8 @@ for i, s in enumerate(slides, 1):
         print(f'slide {i:02d} {s["photo"]}: OK, scene, {light}')
     elif med < 35:
         print(f'slide {i:02d} {s["photo"]}: В ТЕНИ, {light}: lighten the face (lighter photo, gradient away from the face, focus/_padL) or change photo')
+        if s.get('layout') != 'cover':
+            print('AUTOFIX ' + json.dumps({'slide': i, 'action': 'remove_internal_photo'}, separators=(',', ':')))
         bad.append(i)
     elif med < 40 or p75 - p25 > 30:
         print(f'slide {i:02d} {s["photo"]}: СВЕТ?, {light}: look by eye, half the face must not sink into shadow')

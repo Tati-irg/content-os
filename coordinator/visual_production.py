@@ -18,6 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CATALOG = ROOT / "docs" / "content-os" / "visual" / "drive_photobank.json"
 RENDERER = ROOT / "renderer"
 SAFE_NAME = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+KNOWN_ICONS = {"moon", "heart", "bolt", "user", "users", "msg", "clock", "layers",
+               "alert", "target", "home", "brain", "check", "shield", "eye", "book"}
 
 
 def parse_visual_payload(content: str) -> dict:
@@ -68,11 +70,29 @@ def apply_face_autofix(spec: dict, diagnostic: str) -> bool:
             continue
         if hint.get("action") == "move_cover_text" and slide.get("layout") == "cover":
             for field in ("title_left", "title_width", "label_left", "label_width"):
-                slide[field] = int(hint[field])
-            changed = True
+                value = int(hint[field])
+                changed = slide.get(field) != value or changed
+                slide[field] = value
+            if hint.get("hide_cover_nav"):
+                changed = not slide.get("hide_cover_nav") or changed
+                slide["hide_cover_nav"] = True
+            if hint.get("title_size"):
+                value = int(hint["title_size"])
+                changed = slide.get("title_size") != value or changed
+                slide["title_size"] = value
         elif hint.get("action") == "remove_internal_photo" and slide.get("layout") != "cover":
             changed = bool(slide.pop("photo", None)) or changed
     return changed
+
+
+def normalize_visual_spec(spec: dict) -> None:
+    """Replace harmless model formatting variations with renderer-safe equivalents."""
+    for slide in spec.get("slides") or []:
+        if slide.get("layout") == "list" and isinstance(slide.get("items"), list):
+            slide["items"] = [item if isinstance(item, dict) else {"title": str(item)} for item in slide["items"]]
+            for item in slide["items"]:
+                if item.get("icon") not in KNOWN_ICONS:
+                    item["icon"] = "check"
 
 
 def _produce_visuals(content: str, revision_folder: Path,
@@ -96,22 +116,23 @@ def _produce_visuals(content: str, revision_folder: Path,
         spec = item.get("spec")
         if not isinstance(spec, dict):
             raise ValueError("visual spec must be an object")
+        normalize_visual_spec(spec)
         spec["photo_dir"] = str(photos)
         target = output / name
         target.mkdir(parents=True, exist_ok=True)
         spec_path = target / "spec.json"
         spec_path.write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
-        run = subprocess.run(
-            ["node", str(RENDERER / "render.js"), str(spec_path), str(target)],
-            text=True, capture_output=True, timeout=180, env=env,
-        )
-        diagnostic = (run.stdout or "") + "\n" + (run.stderr or "")
-        if run.returncode and apply_face_autofix(spec, diagnostic):
-            spec_path.write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
+        for _attempt in range(3):
             run = subprocess.run(
                 ["node", str(RENDERER / "render.js"), str(spec_path), str(target)],
                 text=True, capture_output=True, timeout=180, env=env,
             )
+            if not run.returncode:
+                break
+            diagnostic = (run.stdout or "") + "\n" + (run.stderr or "")
+            if not apply_face_autofix(spec, diagnostic):
+                break
+            spec_path.write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
         if run.returncode:
             raise ValueError("carousel renderer failed: " + (run.stderr or run.stdout)[-600:])
         made.extend(sorted(target.glob("slide_*.png")))

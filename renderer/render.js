@@ -272,7 +272,7 @@ async function render(spec, outDir) {
       const n = spec.template === 'T02' ? `${String(i + 1).padStart(2, '0')}/${String(N).padStart(2, '0')}` : `${i + 1}/${N}`;
       const light = spec.template === 'T03' && (spec.appearance === 'light' || (s.layout === 'cover' && !s.photo));
       const html = `<!doctype html><html><head><meta charset="utf-8">${FONTS}<style>:root{--acc:${acc}}*{box-sizing:border-box;margin:0;padding:0}
-html,body{width:${W}px;height:${H}px;overflow:hidden}.s{position:relative;width:${W}px;height:${H}px;overflow:hidden}${T.css}${N === 1 ? '.arrow,.num,.count,.top .c{display:none}' : ''}</style></head><body class="${light ? 'light-t03' : ''}">${T[s.layout](s, n, light)}</body></html>`;
+html,body{width:${W}px;height:${H}px;overflow:hidden}.s{position:relative;width:${W}px;height:${H}px;overflow:hidden}${T.css}${N === 1 ? '.arrow,.num,.count,.top .c{display:none}' : ''}.hide-cover-nav .pills,.hide-cover-nav .num,.hide-cover-nav .count,.hide-cover-nav .top,.hide-cover-nav .arrow{display:none}</style></head><body class="${light ? 'light-t03' : ''} ${s.hide_cover_nav ? 'hide-cover-nav' : ''}">${T[s.layout](s, n, light)}</body></html>`;
       const assets = new Map();
       if (s.photo) assets.set('/photo', photoFile(s.photo, spec.photo_dir || PHOTO_DIR));
       await load(html, assets);

@@ -696,10 +696,10 @@ class Orchestrator:
         resumed = 0
         for row in rows:
             payload = json.loads(row["input_json"])
-            if int(payload.get("visual_autoresume_version", 0)) >= 1:
+            if int(payload.get("visual_autoresume_version", 0)) >= 2:
                 continue
             asset, old_rev, new_rev = row["id"], row["revision"], row["revision"] + 1
-            payload["visual_autoresume_version"] = 1
+            payload["visual_autoresume_version"] = 2
             payload.pop("internal_visual_repair", None)
             payload.setdefault("system_notes", []).append(
                 "Повтори визуал новым рендером: автоматически перенеси текст на свободную сторону от лица."
@@ -874,6 +874,7 @@ class Orchestrator:
                         self.event(asset, new_rev, "visual.repairing", {"reason": "quality check"})
                         return {"status": "repairing", "asset_id": asset, "stage": "visual09"}
                     self.db.execute("UPDATE assets SET state='visual_files_missing',updated_at=? WHERE id=?", (now(), asset))
+                    print(f"Visual production blocked for {asset}: {visual_error[-3000:]}", file=sys.stderr, flush=True)
                     self.event(asset, rev, "visual.blocked", {"stage": "visual09", "reason": visual_error or "no generated media files"})
                     return {"status": "blocked", "asset_id": asset, "stage": stage, "error": "no generated media files"}
             blocked_handoff = stage in {"text07", "factcheck08", "text07_final"} and re.search(
