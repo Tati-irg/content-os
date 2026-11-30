@@ -246,6 +246,9 @@ class Orchestrator:
         if not value:
             raise ValueError("Пустое сообщение")
         new_case = topic == "visual09" and bool(re.match(r"^\s*новый\s+кейс\b", value, re.I))
+        new_live = topic == "text07" and bool(re.match(
+            r"^\s*(?:новый\s+)?(?:прямой\s+эфир|эфир)\b", value, re.I
+        ))
         if topic == "research":
             waiting = self.db.execute(
                 "SELECT * FROM assets WHERE state='waiting_gate_research' ORDER BY updated_at DESC LIMIT 1"
@@ -286,6 +289,16 @@ class Orchestrator:
             response = self.submit(asset, datetime.now(timezone.utc).strftime("C%Y-%m-%d"),
                                    payload, True, f"telegram:{update_id}")
             return response, "new_case" if new_case else "new"
+        if new_live:
+            asset = f"tg-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}-{update_id}"
+            payload = {
+                "brief": value, "source": source, "message_id": message_id,
+                "content_kind": "live_broadcast", "finding_route": "direct_text",
+                "deliverable": "live_broadcast_script",
+            }
+            response = self.submit(asset, datetime.now(timezone.utc).strftime("C%Y-%m-%d"),
+                                   payload, True, f"telegram:{update_id}")
+            return response, "new_live"
         gate_by_topic = {"plan06": "gate1", "text07": "gate_text",
                          "factcheck08": "gate_text", "visual09": "gate2",
                          "publication/gates": "gate2"}
@@ -570,6 +583,8 @@ class Orchestrator:
                     status, reason = "handled", routed
                     if routed == "new_case":
                         reply_text = "✅ Новый кейс принят в работу. Сначала система подготовит исследование и концепцию."
+                    elif routed == "new_live":
+                        reply_text = "✅ Прямой эфир принят в работу. Подготовлю структуру, примеры и проверенный сценарий."
                     elif routed == "feedback":
                         reply_text = "✅ Правки приняты. Запущена новая редакция."
                 except ValueError as exc:

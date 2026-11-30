@@ -277,6 +277,20 @@ READINESS TABLE SECRET""")
         ).fetchone()[0])
         self.assertEqual(payload["finding_route"], "direct_text")
 
+    def test_new_live_broadcast_in_text_topic_starts_direct_script_route(self):
+        app = self.app(); app.init()
+        response, routed = app.telegram_apply_topic_text(
+            "text07", "Новый прямой эфир. Тема: почему трудно отдыхать. 45 минут",
+            "42", 101, 55, "telegram_voice"
+        )
+        self.assertEqual(routed, "new_live")
+        payload = json.loads(app.db.execute(
+            "SELECT input_json FROM assets WHERE id=?", (response["id"],)
+        ).fetchone()[0])
+        self.assertEqual(payload["content_kind"], "live_broadcast")
+        self.assertEqual(payload["finding_route"], "direct_text")
+        self.assertEqual(payload["deliverable"], "live_broadcast_script")
+
     def test_topic_feedback_uses_latest_material_when_old_waiting_items_exist(self):
         app = self.app(); app.init()
         app.submit("old", "c", {"brief": "old"}, False)
