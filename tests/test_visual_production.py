@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from coordinator.visual_production import parse_visual_payload, produce_visuals
+from coordinator.visual_production import apply_face_autofix, parse_visual_payload, produce_visuals
 
 
 class VisualProductionTest(unittest.TestCase):
@@ -32,6 +32,19 @@ class VisualProductionTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "renderer failed"):
                 produce_visuals(payload, Path(tmp), Path(tmp) / "catalog.json")
             self.assertFalse((Path(tmp) / "visual_files").exists())
+
+    def test_face_autofix_moves_cover_and_removes_internal_photo(self):
+        spec = {"slides": [
+            {"layout": "cover", "photo": "p1", "title": "x"},
+            {"layout": "quote", "photo": "p2", "quote": "y"},
+        ]}
+        diagnostic = "\n".join([
+            'AUTOFIX {"slide":1,"action":"move_cover_text","side":"left","title_left":80,"title_width":430,"label_left":80,"label_width":430}',
+            'AUTOFIX {"slide":2,"action":"remove_internal_photo"}',
+        ])
+        self.assertTrue(apply_face_autofix(spec, diagnostic))
+        self.assertEqual(spec["slides"][0]["title_width"], 430)
+        self.assertNotIn("photo", spec["slides"][1])
 
 
 if __name__ == "__main__":

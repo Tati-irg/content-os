@@ -54,6 +54,27 @@ def _photos(payload: dict) -> set[str]:
     return result
 
 
+def apply_face_autofix(spec: dict, diagnostic: str) -> bool:
+    """Apply renderer face hints once, without asking Tata to move text by coordinates."""
+    changed = False
+    slides = spec.get("slides") or []
+    for line in diagnostic.splitlines():
+        if not line.startswith("AUTOFIX "):
+            continue
+        try:
+            hint = json.loads(line.removeprefix("AUTOFIX "))
+            slide = slides[int(hint["slide"]) - 1]
+        except (ValueError, IndexError, KeyError, TypeError, json.JSONDecodeError):
+            continue
+        if hint.get("action") == "move_cover_text" and slide.get("layout") == "cover":
+            for field in ("title_left", "title_width", "label_left", "label_width"):
+                slide[field] = int(hint[field])
+            changed = True
+        elif hint.get("action") == "remove_internal_photo" and slide.get("layout") != "cover":
+            changed = bool(slide.pop("photo", None)) or changed
+    return changed
+
+
 def _produce_visuals(content: str, revision_folder: Path,
                      catalog_path: Path = CATALOG) -> list[Path]:
     payload = parse_visual_payload(content)
@@ -84,6 +105,13 @@ def _produce_visuals(content: str, revision_folder: Path,
             ["node", str(RENDERER / "render.js"), str(spec_path), str(target)],
             text=True, capture_output=True, timeout=180, env=env,
         )
+        diagnostic = (run.stdout or "") + "\n" + (run.stderr or "")
+        if run.returncode and apply_face_autofix(spec, diagnostic):
+            spec_path.write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
+            run = subprocess.run(
+                ["node", str(RENDERER / "render.js"), str(spec_path), str(target)],
+                text=True, capture_output=True, timeout=180, env=env,
+            )
         if run.returncode:
             raise ValueError("carousel renderer failed: " + (run.stderr or run.stdout)[-600:])
         made.extend(sorted(target.glob("slide_*.png")))

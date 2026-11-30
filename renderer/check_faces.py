@@ -43,6 +43,23 @@ for i, s in enumerate(slides, 1):
             overlaps.append(box)
     if overlaps:
         print(f'slide {i:02d} {s["photo"]}: TEXT ON FACE ({len(overlaps)} line(s)): move text, crop, or choose another photo')
+        if s.get('layout') == 'cover':
+            margin, gap = 80, 28
+            choices = [
+                ('left', margin, max(0, face[0] - gap - margin)),
+                ('right', face[2] + gap, max(0, w - margin - face[2] - gap)),
+            ]
+            side, left, width = max(choices, key=lambda choice: choice[2])
+            if width >= 280:
+                print('AUTOFIX ' + json.dumps({
+                    'slide': i, 'action': 'move_cover_text', 'side': side,
+                    'title_left': int(left), 'title_width': int(width),
+                    'label_left': int(left), 'label_width': int(min(width, 500)),
+                }, separators=(',', ':')))
+        else:
+            print('AUTOFIX ' + json.dumps({
+                'slide': i, 'action': 'remove_internal_photo',
+            }, separators=(',', ':')))
         bad.append(i)
         continue
     inner = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)[y + fh // 5:y + fh, x + fw // 6:x + fw - fw // 6, 0].astype(float) * 100 / 255
