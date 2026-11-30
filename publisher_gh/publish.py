@@ -205,7 +205,7 @@ NETWORKS = {"tg": pub_tg, "max": pub_max, "vk": pub_vk, "ig": pub_ig, "fb": pub_
 
 def main():
     global RAW_BASE
-    RAW_BASE = env("GITHUB_REPOSITORY") or "Tati-irg/content-os"
+    RAW_BASE = env("CONTENT_MEDIA_REPOSITORY") or env("GITHUB_REPOSITORY") or "Tati-irg/content-os"
     now = datetime.now(timezone.utc)
     log = {"run_at": now.isoformat(), "results": []}
     manifests = sorted(QUEUE.glob("*/manifest.json"))
@@ -237,6 +237,10 @@ def main():
             # D-49: если всё вышло без ошибок — видео-исходники СТИРАЕМ (не храним мусор),
             # манифест и картинки уезжают в logs/done/ как обычно.
             no_err = all(not str(v).startswith("ERROR") for v in entry["networks"].values())
+            if not no_err:
+                entry["status"] = "ERROR: публикация не завершена; пакет оставлен для повтора"
+                log["results"].append(entry)
+                continue
             done = LOGS / "done" / mp.parent.name
             done.mkdir(parents=True, exist_ok=True)
             for f in mp.parent.iterdir():
