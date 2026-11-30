@@ -934,17 +934,10 @@ class Orchestrator:
         self.reconcile_orphaned_workflows()
         self.log_workflow_snapshot()
         last_error = None
+        telegram_backoff = max(2.0, float(interval))
+        next_telegram_poll = 0.0
         print("Content OS coordinator started; Telegram polling is active", flush=True)
         while True:
-            try:
-                self.telegram_poll_once()
-                last_error = None
-            except (OSError, ValueError, urllib.error.URLError) as exc:
-                # Reading Telegram and producing content are independent duties.
-                message = f"Telegram polling error: {exc}"
-                if message != last_error:
-                    print(message, file=sys.stderr, flush=True)
-                    last_error = message
             try:
                 # Content production must not wait behind a Telegram outage or a
                 # backlog of failed deliveries. Persisted output is delivered
@@ -952,10 +945,28 @@ class Orchestrator:
                 self.run_until_blocked()
             except (OSError, ValueError, urllib.error.URLError) as exc:
                 print(f"Workflow loop error: {exc}", file=sys.stderr, flush=True)
-            try:
-                self.retry_telegram_deliveries(limit=1)
-            except (OSError, ValueError, urllib.error.URLError) as exc:
-                print(f"Telegram delivery retry error: {exc}", file=sys.stderr, flush=True)
+            telegram_available = False
+            if time.monotonic() >= next_telegram_poll:
+                try:
+                    self.telegram_poll_once()
+                    last_error = None
+                    telegram_backoff = max(2.0, float(interval))
+                    next_telegram_poll = 0.0
+                    telegram_available = True
+                except (OSError, ValueError, urllib.error.URLError) as exc:
+                    # Telegram is an input/output channel, not the workflow
+                    # clock. Back off without delaying internal production.
+                    message = f"Telegram polling error: {exc}"
+                    if message != last_error:
+                        print(message, file=sys.stderr, flush=True)
+                        last_error = message
+                    next_telegram_poll = time.monotonic() + telegram_backoff
+                    telegram_backoff = min(60.0, telegram_backoff * 2)
+            if telegram_available:
+                try:
+                    self.retry_telegram_deliveries(limit=1)
+                except (OSError, ValueError, urllib.error.URLError) as exc:
+                    print(f"Telegram delivery retry error: {exc}", file=sys.stderr, flush=True)
             time.sleep(interval)
 
     def resume_blocked_visuals(self):

@@ -393,8 +393,32 @@ READINESS TABLE SECRET""")
             app.serve(interval=0)
 
         self.assertEqual(calls, [
-            ("poll", None), ("workflow", None), ("delivery", 1),
+            ("workflow", None), ("poll", None), ("delivery", 1),
         ])
+
+    def test_telegram_polling_backs_off_without_stopping_workflow(self):
+        app = self.app(); app.init()
+        calls = []
+
+        def failed_poll():
+            calls.append("poll")
+            raise ValueError("temporary outage")
+
+        def workflow():
+            calls.append("workflow")
+            if calls.count("workflow") == 3:
+                raise KeyboardInterrupt
+
+        app.ensure_telegram_topic = lambda *args: None
+        app.telegram_poll_once = failed_poll
+        app.run_until_blocked = workflow
+        app.retry_telegram_deliveries = lambda limit=20: calls.append("delivery")
+        with self.assertRaises(KeyboardInterrupt):
+            app.serve(interval=0)
+
+        self.assertEqual(calls.count("workflow"), 3)
+        self.assertEqual(calls.count("poll"), 1)
+        self.assertNotIn("delivery", calls)
 
 
 if __name__ == "__main__": unittest.main()
