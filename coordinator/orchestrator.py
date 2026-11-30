@@ -172,6 +172,32 @@ class Orchestrator:
             raise ValueError("Telegram не принял изображение")
         return result.get("result")
 
+    def ensure_telegram_topic(self, key: str, name: str):
+        """Create a missing forum topic once and persist its ID across Railway deploys."""
+        telegram = self.config.setdefault("telegram", {})
+        topics = telegram.setdefault("topics", {})
+        if topics.get(key):
+            return int(topics[key])
+        result = self.telegram_call("createForumTopic", {
+            "chat_id": self.telegram_chat_id, "name": name,
+        })
+        thread_id = int((result or {}).get("message_thread_id") or 0)
+        if not thread_id:
+            raise ValueError(f"Telegram не создал тему «{name}»")
+        topics[key] = thread_id
+        (self.root / "telegram_topics.json").write_text(
+            json.dumps(topics, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        try:
+            self.telegram_call("sendMessage", {
+                "chat_id": self.telegram_chat_id,
+                "message_thread_id": str(thread_id),
+                "text": "📚 Здесь будут материалы для личного чтения: книга или исследование, конкретные страницы, зачем читать и доступная ссылка.",
+            })
+        except ValueError:
+            pass
+        return thread_id
+
     def telegram_topic(self, event):
         stage = event.get("stage") or event.get("gate")
         if stage == "gate_research":
@@ -726,6 +752,10 @@ class Orchestrator:
         return {"bot": {"id": me.get("id"), "username": me.get("username")}, "topics": found}
 
     def serve(self, interval=2):
+        try:
+            self.ensure_telegram_topic("reading", "Почитать")
+        except ValueError as exc:
+            print(f"Reading topic setup error: {exc}", file=sys.stderr, flush=True)
         self.resume_blocked_visuals()
         last_error = None
         print("Content OS coordinator started; Telegram polling is active", flush=True)

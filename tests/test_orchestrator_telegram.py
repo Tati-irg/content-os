@@ -60,6 +60,17 @@ class Telegram(unittest.TestCase):
             self.assertIn("Утверждаю план", decisions[0]["text"][0])
             self.assertNotIn("/approve", decisions[0]["text"][0])
 
+    def test_creates_and_persists_missing_reading_topic_once(self):
+        app = self.app(); app.init()
+        with patch.object(app, "telegram_call", side_effect=[{"message_thread_id": 18}, {"message_id": 1}]) as call:
+            self.assertEqual(app.ensure_telegram_topic("reading", "Почитать"), 18)
+            self.assertEqual(app.ensure_telegram_topic("reading", "Почитать"), 18)
+        self.assertEqual(call.call_args_list[0].args, ("createForumTopic", {
+            "chat_id": "-1001", "name": "Почитать",
+        }))
+        saved = json.loads((self.root / "telegram_topics.json").read_text())
+        self.assertEqual(saved["reading"], 18)
+
     @patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "super-secret"}, clear=False)
     def test_human_plan_is_split_by_day_and_technical_appendix_is_hidden(self):
         with patch("urllib.request.urlopen", self.urlopen):

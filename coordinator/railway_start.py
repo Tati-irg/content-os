@@ -52,6 +52,14 @@ def main():
                 "decisions": int(required("TELEGRAM_TOPIC_DECISIONS")),
             },
         }
+    saved_topics = root / "telegram_topics.json"
+    if saved_topics.exists():
+        try:
+            telegram.setdefault("topics", {}).update(
+                json.loads(saved_topics.read_text(encoding="utf-8"))
+            )
+        except (OSError, ValueError, TypeError):
+            pass
     config = {
         "commands": commands,
         "telegram": telegram,
