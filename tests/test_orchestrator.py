@@ -244,6 +244,23 @@ class Flow(unittest.TestCase):
         self.assertEqual(rows[0]["total_tokens"], 125)
         self.assertIn("plan06", app.ai_usage_report())
 
+    def test_only_latest_weekly_plan_waits_for_approval(self):
+        app = Orchestrator(self.root)
+        app.init()
+        for asset, stamp in (("old-plan", "2026-01-01T00:00:00+00:00"),
+                             ("new-plan", "2026-01-02T00:00:00+00:00")):
+            app.submit(asset, "c1", {"topic": "fixture"}, False)
+            app.enqueue(asset, 1, "gate1")
+            app.db.execute(
+                "UPDATE jobs SET status='waiting' WHERE asset_id=? AND stage='gate1'", (asset,)
+            )
+            app.db.execute(
+                "UPDATE assets SET state='waiting_gate1',updated_at=? WHERE id=?", (stamp, asset)
+            )
+        self.assertEqual(app.deduplicate_waiting_weekly_plans(), 1)
+        self.assertEqual(app.status("new-plan")["state"], "waiting_gate1")
+        self.assertEqual(app.status("old-plan")["state"], "superseded_weekly_plan")
+
 
 if __name__ == "__main__":
     unittest.main()

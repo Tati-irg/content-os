@@ -911,6 +911,7 @@ class Orchestrator:
         self.recover_interrupted_jobs()
         self.resume_blocked_visuals()
         self.resume_technical_plans()
+        self.deduplicate_waiting_weekly_plans()
         self.reconcile_orphaned_workflows()
         self.log_workflow_snapshot()
         last_error = None
@@ -1017,6 +1018,41 @@ class Orchestrator:
         if rows:
             print(f"Resumed {len(rows)} billing-paused job(s)", flush=True)
         return len(rows)
+
+    def deduplicate_waiting_weekly_plans(self, keep_asset=None):
+        """Only one weekly calendar may wait for Tata's approval at a time."""
+        rows = self.db.execute(
+            "SELECT * FROM assets WHERE state='waiting_gate1' ORDER BY updated_at DESC,id DESC"
+        ).fetchall()
+        if len(rows) < 2 and not keep_asset:
+            return 0
+        keep = keep_asset or (rows[0]["id"] if rows else None)
+        removed = 0
+        for row in rows:
+            if row["id"] == keep:
+                continue
+            payload = json.loads(row["input_json"])
+            if payload.get("finding_route") == "direct_text":
+                continue
+            self.db.execute(
+                """UPDATE jobs SET status='stale',lease_owner=NULL,lease_until=NULL,updated_at=?
+                   WHERE asset_id=? AND revision=? AND status IN ('queued','running','waiting')""",
+                (now(), row["id"], row["revision"]),
+            )
+            self.db.execute(
+                "UPDATE assets SET state='superseded_weekly_plan',updated_at=? WHERE id=?",
+                (now(), row["id"]),
+            )
+            self.db.execute(
+                """UPDATE telegram_deliveries SET status='superseded',updated_at=?
+                   WHERE event_id IN (SELECT id FROM events WHERE asset_id=?)
+                   AND status IN ('pending','failed')""",
+                (now(), row["id"]),
+            )
+            removed += 1
+        if removed:
+            print(f"Superseded {removed} duplicate weekly plan(s); active={keep}", flush=True)
+        return removed
 
     def resume_technical_plans(self):
         """Remove an unreadable plan from Gate 1 and repair it under the hood."""
