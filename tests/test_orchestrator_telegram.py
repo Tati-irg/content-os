@@ -116,6 +116,39 @@ class Telegram(unittest.TestCase):
             app.queue_ready_reels_publication("ready-reels-retry")
         self.assertEqual(Path(release.call_args.args[2]), prepared)
 
+    def test_release_restores_missing_video_from_telegram(self):
+        app = self.app(); app.init()
+        workspace = self.root / "assets" / "ready-reels-restore"
+        visual = workspace / "v1" / "visual_files"; visual.mkdir(parents=True)
+        cover = visual / "reels-cover.jpg"; cover.write_bytes(b"jpeg")
+        stamp = orchestrator.now()
+        app.db.execute(
+            """INSERT INTO telegram_media
+               (update_id,message_id,media_group_id,kind,telegram_file_id,local_path,caption,created_at)
+               VALUES(77,1,'','video','tg-file','/missing/reel.mp4','готовый ролик',?)""",
+            (stamp,),
+        )
+        app.db.execute(
+            """INSERT INTO assets
+               (id,cycle_id,state,factcheck_required,workspace,input_json,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?,?)""",
+            ("ready-reels-restore", "cycle", "release_authorized", 0, str(workspace),
+             json.dumps({"content_kind": "ready_reels", "video_path": "/missing/reel.mp4",
+                         "telegram_update_id": 77, "cover_title": "Title"}), stamp, stamp),
+        )
+        app.db.execute(
+            """INSERT INTO decisions(asset_id,revision,gate,decision,actor,note,created_at)
+               VALUES(?,1,'gate2','approved','tata','approved cover',?)""",
+            ("ready-reels-restore", stamp),
+        )
+        with patch.object(app, "telegram_download", return_value=(b"restored-video", ".mp4")), \
+             patch.object(orchestrator, "queue_autopost",
+                          return_value={"slot_id": "ready-reels-restore-v1", "commit": "abc"}) as release:
+            app.queue_ready_reels_publication("ready-reels-restore")
+        restored = Path(release.call_args.args[1])
+        self.assertTrue(restored.is_file())
+        self.assertEqual(restored.read_bytes(), b"restored-video")
+
     @patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "super-secret"}, clear=False)
     def test_topic_routing_and_delivery_ledger(self):
         with patch("urllib.request.urlopen", self.urlopen):

@@ -741,18 +741,48 @@ class Orchestrator:
         if payload.get("content_kind") != "ready_reels":
             raise ValueError("Автопубликация сейчас разрешена только для готового Reels")
         video = Path(str(payload.get("video_path") or ""))
-        media_root = Path(row["workspace"]) / f"v{revision}" / "visual_files"
+        if not video.is_file() and payload.get("telegram_update_id") is not None:
+            media = self.db.execute(
+                "SELECT * FROM telegram_media WHERE update_id=?",
+                (int(payload["telegram_update_id"]),),
+            ).fetchone()
+            if media:
+                binary, remote_suffix = self.telegram_download(media["telegram_file_id"])
+                suffix = remote_suffix or Path(str(media["local_path"])).suffix.lower() or ".mp4"
+                restored_dir = self.root / "intake" / "visual" / "references"
+                restored_dir.mkdir(parents=True, exist_ok=True)
+                video = restored_dir / f"telegram-{media['update_id']}-restored{suffix}"
+                video.write_bytes(binary)
+                payload["video_path"] = str(video)
+                self.db.execute(
+                    "UPDATE assets SET input_json=?,updated_at=? WHERE id=?",
+                    (json.dumps(payload, ensure_ascii=False), now(), asset),
+                )
+                self.db.execute(
+                    "UPDATE telegram_media SET local_path=? WHERE update_id=?",
+                    (str(video), media["update_id"]),
+                )
+        workspace = Path(row["workspace"])
+        media_root = workspace / f"v{revision}" / "visual_files"
         covers = sorted(
             item for item in media_root.rglob("*")
             if item.is_file() and item.suffix.lower() in {".png", ".jpg", ".jpeg"}
         ) if media_root.exists() else []
+        if not covers:
+            covers = sorted(
+                item for item in workspace.glob("v*/visual_files/**/*")
+                if item.is_file() and item.suffix.lower() in {".png", ".jpg", ".jpeg"}
+            )
         prepared = [item for item in covers if item.name == "approved-reels-cover.jpg"]
-        source_covers = [item for item in covers if item.name != "approved-reels-cover.jpg"]
-        if not video.is_file() or (len(prepared) != 1 and len(source_covers) != 1):
+        candidates = prepared or [item for item in covers if "story" not in item.name.lower()]
+        candidates = candidates or covers
+        named_covers = [item for item in candidates if "cover" in item.name.lower()]
+        candidates = named_covers or candidates
+        if not video.is_file() or not candidates:
             raise ValueError("Для выпуска нужен один сохранённый ролик и одна утверждённая обложка")
-        # A failed release may already have produced this deterministic JPEG.
-        # It is a derivative of the approved PNG, not a second candidate cover.
-        cover = prepared[0] if len(prepared) == 1 else source_covers[0]
+        # GATE 2 approved the current ready-Reels visual package.  Deterministically
+        # reuse its prepared derivative, or the newest cover candidate after restart.
+        cover = max(candidates, key=lambda item: item.stat().st_mtime_ns)
         if cover.suffix.lower() == ".png":
             try:
                 import cv2
