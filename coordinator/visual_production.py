@@ -58,7 +58,7 @@ def _photos(payload: dict) -> set[str]:
     return result
 
 
-def apply_face_autofix(spec: dict, diagnostic: str) -> bool:
+def apply_face_autofix(spec: dict, diagnostic: str, attempt: int = 0) -> bool:
     """Apply renderer face hints once, without asking Tata to move text by coordinates."""
     changed = False
     slides = spec.get("slides") or []
@@ -85,6 +85,9 @@ def apply_face_autofix(spec: dict, diagnostic: str) -> bool:
         except (ValueError, IndexError, KeyError, TypeError, json.JSONDecodeError):
             continue
         if hint.get("action") == "move_cover_text" and slide.get("layout") == "cover":
+            before = {field: slide.get(field) for field in (
+                "title_left", "title_width", "label_left", "label_width", "title_size"
+            )}
             for field in ("title_left", "title_width", "label_left", "label_width"):
                 value = int(hint[field])
                 changed = slide.get(field) != value or changed
@@ -96,6 +99,17 @@ def apply_face_autofix(spec: dict, diagnostic: str) -> bool:
                 value = int(hint["title_size"])
                 changed = slide.get("title_size") != value or changed
                 slide["title_size"] = value
+            after = {field: slide.get(field) for field in before}
+            if before == after:
+                current_size = int(slide.get("title_size") or 76)
+                smaller = max(40, int(current_size * .84))
+                if smaller < current_size:
+                    slide["title_size"] = smaller
+                    changed = True
+            if attempt >= 3 and slide.get("photo") != VERIFIED_FACE_PHOTO:
+                slide["photo"] = VERIFIED_FACE_PHOTO
+                slide["zoom"], slide["focus"] = 1.0, [50, 20]
+                changed = True
         elif hint.get("action") == "remove_internal_photo" and slide.get("layout") != "cover":
             changed = bool(slide.pop("photo", None)) or changed
         elif hint.get("action") == "adjust_cover_crop" and slide.get("layout") == "cover":
@@ -189,7 +203,7 @@ def _produce_visuals(content: str, revision_folder: Path,
         target.mkdir(parents=True, exist_ok=True)
         spec_path = target / "spec.json"
         spec_path.write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
-        for _attempt in range(5):
+        for _attempt in range(8):
             run = subprocess.run(
                 ["node", str(RENDERER / "render.js"), str(spec_path), str(target)],
                 text=True, capture_output=True, timeout=180, env=env,
@@ -197,7 +211,7 @@ def _produce_visuals(content: str, revision_folder: Path,
             if not run.returncode:
                 break
             diagnostic = (run.stdout or "") + "\n" + (run.stderr or "")
-            if not apply_face_autofix(spec, diagnostic):
+            if not apply_face_autofix(spec, diagnostic, _attempt):
                 break
             spec_path.write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
         if run.returncode:

@@ -49,6 +49,19 @@ class VisualProductionTest(unittest.TestCase):
         self.assertEqual(spec["slides"][0]["title_width"], 430)
         self.assertNotIn("photo", spec["slides"][1])
 
+    def test_repeated_face_collision_shrinks_text_then_replaces_photo(self):
+        spec = {"slides": [{
+            "layout": "cover", "photo": "crowded", "title": "x",
+            "title_left": 80, "title_width": 430, "label_left": 80,
+            "label_width": 430, "title_size": 60,
+        }]}
+        diagnostic = 'AUTOFIX {"slide":1,"action":"move_cover_text","title_left":80,"title_width":430,"label_left":80,"label_width":430,"title_size":60}'
+        self.assertTrue(apply_face_autofix(spec, diagnostic, 1))
+        self.assertLess(spec["slides"][0]["title_size"], 60)
+        spec["slides"][0]["title_size"] = 60
+        self.assertTrue(apply_face_autofix(spec, diagnostic, 3))
+        self.assertEqual(spec["slides"][0]["photo"], "1_k8VAjP_of1MKgzytj5PE19aZkkYC_wv")
+
     def test_normalizes_list_items_and_unknown_icons(self):
         spec = {"slides": [{"layout": "list", "items": ["Первый", {"title": "Второй", "icon": "sparkle"}]}]}
         normalize_visual_spec(spec)
