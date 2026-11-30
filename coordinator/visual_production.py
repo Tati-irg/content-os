@@ -120,13 +120,13 @@ def normalize_visual_spec(spec: dict) -> None:
 
 
 def validate_carousel_size(name: str, spec: dict) -> None:
-    """A full carousel has 8–10 slides; single Reels covers remain valid."""
+    """A full carousel has 7–10 slides; single Reels covers remain valid."""
     if "carousel" not in name.lower():
         return
     count = len(spec.get("slides") or [])
-    if not 8 <= count <= 10:
+    if not 7 <= count <= 10:
         raise ValueError(
-            f"carousel {name} must contain 8–10 meaningful slides; got {count}. "
+            f"carousel {name} must contain 7–10 meaningful slides; got {count}. "
             "Put the remaining detail into the publication caption."
         )
 

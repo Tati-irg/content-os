@@ -74,11 +74,12 @@ class VisualProductionTest(unittest.TestCase):
         self.assertTrue(slide["hide_cover_nav"])
 
     def test_carousel_requires_eight_to_ten_slides(self):
-        with self.assertRaisesRegex(ValueError, "8–10 meaningful slides"):
+        with self.assertRaisesRegex(ValueError, "7–10 meaningful slides"):
             validate_carousel_size("day-1-carousel", {"slides": [{}] * 4})
+        validate_carousel_size("day-1-carousel", {"slides": [{}] * 7})
         validate_carousel_size("day-1-carousel", {"slides": [{}] * 8})
         validate_carousel_size("day-1-carousel", {"slides": [{}] * 10})
-        with self.assertRaisesRegex(ValueError, "8–10 meaningful slides"):
+        with self.assertRaisesRegex(ValueError, "7–10 meaningful slides"):
             validate_carousel_size("day-1-carousel", {"slides": [{}] * 11})
 
     def test_single_reels_cover_is_not_treated_as_carousel(self):

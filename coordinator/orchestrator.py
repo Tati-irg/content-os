@@ -750,13 +750,13 @@ class Orchestrator:
         resumed = 0
         for row in rows:
             payload = json.loads(row["input_json"])
-            if int(payload.get("visual_autoresume_version", 0)) >= 5:
+            if int(payload.get("visual_autoresume_version", 0)) >= 6:
                 continue
             asset, old_rev, new_rev = row["id"], row["revision"], row["revision"] + 1
-            payload["visual_autoresume_version"] = 5
+            payload["visual_autoresume_version"] = 6
             payload.pop("internal_visual_repair", None)
             payload.setdefault("system_notes", []).append(
-                "Повтори полный недельный визуал. Каждая карусель должна содержать 8–10 содержательных слайдов; если получилось 7, добавь отдельный смысловой слайд из утверждённого текста. Не сокращай недельный комплект."
+                "Повтори полный недельный визуал по готовому тексту. Каждая карусель должна содержать 7–10 содержательных слайдов. Не придумывай и не дописывай смысл за автора."
             )
             preserved = self.db.execute(
                 "SELECT stage,path,sha256 FROM artifacts WHERE asset_id=? AND revision=? AND status='current'",
@@ -898,12 +898,12 @@ class Orchestrator:
                     payload = json.loads(asset_row["input_json"])
                     previous_repair = payload.get("internal_visual_repair") or {}
                     repair_attempt = int(previous_repair.get("attempt", 0))
-                    repair_limit = 3 if "must contain 8–10 meaningful slides" in visual_error else 1
+                    repair_limit = 1
                     if repair_attempt < repair_limit:
                         new_rev = rev + 1
                         payload["internal_visual_repair"] = {
                             "attempt": repair_attempt + 1,
-                            "instruction": "Исправь только указанные рендером нарушения и пересобери полный недельный комплект. Каждая карусель — строго 8–10 содержательных слайдов; недостающий слайд добавь из утверждённого текста. Текст не пересекается с лицом; лицо не затемнять.",
+                            "instruction": "Исправь только указанные рендером нарушения и пересобери полный недельный комплект по готовому тексту. Каждая карусель — 7–10 содержательных слайдов. Не добавляй новый смысл за автора. Текст не пересекается с лицом; лицо не затемнять.",
                             "renderer_feedback": visual_error[-1600:],
                         }
                         preserved = self.db.execute(
