@@ -113,6 +113,29 @@ class Flow(unittest.TestCase):
         self.assertEqual(resumed["revision"], 3)
         self.assertEqual(app.resume_blocked_visuals(), 0)
 
+    def test_startup_recovers_expired_and_missing_work(self):
+        app = Orchestrator(self.root)
+        app.init()
+        app.submit("recover", "c1", {"topic": "fixture"}, False)
+        app.db.execute(
+            """UPDATE assets SET state='revising_text',revision=2 WHERE id='recover'"""
+        )
+        self.assertEqual(app.recover_interrupted_jobs(), 1)
+        job = app.db.execute(
+            "SELECT * FROM jobs WHERE asset_id='recover' AND revision=2 AND stage='text07'"
+        ).fetchone()
+        self.assertEqual(job["status"], "queued")
+
+        app.db.execute(
+            """UPDATE jobs SET status='running',attempts=max_attempts,
+               lease_until='2000-01-01T00:00:00+00:00' WHERE id=?""",
+            (job["id"],),
+        )
+        self.assertEqual(app.recover_interrupted_jobs(), 1)
+        job = app.db.execute("SELECT * FROM jobs WHERE id=?", (job["id"],)).fetchone()
+        self.assertEqual(job["status"], "queued")
+        self.assertLess(job["attempts"], job["max_attempts"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -756,6 +756,7 @@ class Orchestrator:
             self.ensure_telegram_topic("reading", "Почитать")
         except ValueError as exc:
             print(f"Reading topic setup error: {exc}", file=sys.stderr, flush=True)
+        self.recover_interrupted_jobs()
         self.resume_blocked_visuals()
         last_error = None
         print("Content OS coordinator started; Telegram polling is active", flush=True)
@@ -782,10 +783,10 @@ class Orchestrator:
         resumed = 0
         for row in rows:
             payload = json.loads(row["input_json"])
-            if int(payload.get("visual_autoresume_version", 0)) >= 12:
+            if int(payload.get("visual_autoresume_version", 0)) >= 13:
                 continue
             asset, old_rev, new_rev = row["id"], row["revision"], row["revision"] + 1
-            payload["visual_autoresume_version"] = 12
+            payload["visual_autoresume_version"] = 13
             payload.pop("internal_visual_repair", None)
             payload.setdefault("system_notes", []).append(
                 "Повтори полный визуальный пакет сразу для всех семи дней. Для каждого дня обязательны основной визуал по формату плана и Stories. Перенеси подготовленные автором слайды строго один к одному: не объединяй, не сокращай и не придумывай смысл."
@@ -813,6 +814,54 @@ class Orchestrator:
             self.enqueue(asset, new_rev, "visual09")
             resumed += 1
         return resumed
+
+    def recover_interrupted_jobs(self):
+        """Restore work abandoned by a container restart or an interrupted deploy."""
+        stamp = now()
+        recovered = 0
+        expired = self.db.execute(
+            """SELECT * FROM jobs
+               WHERE status='running' AND (lease_until IS NULL OR lease_until<?)
+               ORDER BY id""",
+            (stamp,),
+        ).fetchall()
+        for job in expired:
+            attempts = min(job["attempts"], max(0, job["max_attempts"] - 1))
+            self.db.execute(
+                """UPDATE jobs SET status='queued',attempts=?,available_at=?,
+                   lease_owner=NULL,lease_until=NULL,last_error=NULL,updated_at=? WHERE id=?""",
+                (attempts, stamp, stamp, job["id"]),
+            )
+            recovered += 1
+
+        stage_for_state = {
+            "revising_text": "text07",
+            "repairing_visual": "visual09",
+            "repairing_handoff": "plan06",
+        }
+        assets = self.db.execute(
+            "SELECT * FROM assets WHERE state IN ('revising_text','repairing_visual','repairing_handoff')"
+        ).fetchall()
+        for asset in assets:
+            stage = stage_for_state[asset["state"]]
+            job = self.db.execute(
+                "SELECT * FROM jobs WHERE asset_id=? AND revision=? AND stage=?",
+                (asset["id"], asset["revision"], stage),
+            ).fetchone()
+            if job and job["status"] in {"queued", "running"}:
+                continue
+            if job:
+                self.db.execute(
+                    """UPDATE jobs SET status='queued',attempts=0,available_at=?,
+                       lease_owner=NULL,lease_until=NULL,last_error=NULL,updated_at=? WHERE id=?""",
+                    (stamp, stamp, job["id"]),
+                )
+            else:
+                self.enqueue(asset["id"], asset["revision"], stage)
+            recovered += 1
+        if recovered:
+            print(f"Recovered {recovered} interrupted workflow job(s)", flush=True)
+        return recovered
 
     def enqueue(self, asset, revision, stage, delay=0):
         key = f"{asset}:{revision}:{stage}"
@@ -936,7 +985,7 @@ class Orchestrator:
                     previous_repair = payload.get("internal_visual_repair") or {}
                     repair_attempt = int(previous_repair.get("attempt", 0))
                     structural_slide_error = bool(re.search(
-                        r"must contain 7–10 meaningful slides; got [0-6]", visual_error
+                        r"must contain 7(?:–|-)10 meaningful slides; got [0-6]", visual_error
                     ))
                     incomplete_week = "incomplete weekly visual package" in visual_error
                     repair_limit = 1 if structural_slide_error else (3 if incomplete_week else 1)
