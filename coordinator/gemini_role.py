@@ -277,6 +277,11 @@ HANDOFF_FIELDS, CLAIMS LIST и служебные комментарии. Не �
 """
     elif stage == "visual09":
         stage_rule = """
+Если input.content_kind = ready_reels и input.deliverable = reels_cover_only,
+создай ровно один visual_specs с одним слайдом layout=cover. Используй
+заголовок input.cover_title дословно. Не создавай карусель, Stories, текст поста
+или новый сценарий. Название visual_specs: ready-reels-cover.
+
 ГОТОВЫЙ ВИЗУАЛ — ЭТО ФАЙЛЫ, А НЕ ОТЧЁТ:
 Нельзя писать CAROUSEL PRODUCTION: COMPLETE, AWAITING_HUMAN_APPROVAL, PASS,
 Photo Face Check или Grid Preview, если реальные PNG/JPG не были созданы и

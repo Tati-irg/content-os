@@ -493,6 +493,30 @@ READINESS TABLE SECRET""")
             scripts[0],
         )
 
+    def test_analyzed_ready_reels_queues_one_cover_only_job(self):
+        app = self.app(); app.init()
+        video = self.root / "ready.mp4"
+        video.write_bytes(b"video")
+        app.db.execute(
+            """INSERT INTO telegram_media
+               (update_id,message_id,media_group_id,kind,telegram_file_id,local_path,caption,created_at)
+               VALUES(121,1,'','video','file',?,'Сегодняшний ролик','now')""",
+            (str(video),),
+        )
+        app.event(None, None, "reels.video_analyzed", {"telegram_update_id": 121})
+        self.assertEqual(app.queue_ready_reels_cover("Время есть"), 1)
+        self.assertEqual(app.queue_ready_reels_cover("Время есть"), 0)
+        row = app.db.execute(
+            "SELECT input_json,state FROM assets WHERE id='ready-reels-121'"
+        ).fetchone()
+        payload = json.loads(row["input_json"])
+        self.assertEqual(payload["deliverable"], "reels_cover_only")
+        self.assertEqual(payload["cover_title"], "Время есть")
+        job = app.db.execute(
+            "SELECT stage,status FROM jobs WHERE asset_id='ready-reels-121'"
+        ).fetchone()
+        self.assertEqual((job["stage"], job["status"]), ("visual09", "queued"))
+
     def test_text_approval_with_amendment_is_applied_before_visuals(self):
         app = self.app(); app.init()
         app.submit("conditional", "c1", {"topic": "fixture"}, False)

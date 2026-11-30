@@ -479,6 +479,67 @@ class Orchestrator:
             return 1
         return 0
 
+    def queue_ready_reels_cover(self, title):
+        """Create one idempotent cover-only job for the latest analyzed ready Reels."""
+        analyzed = []
+        for event in self.db.execute(
+            "SELECT payload_json FROM events WHERE type='reels.video_analyzed' ORDER BY id DESC"
+        ).fetchall():
+            try:
+                analyzed.append(int(json.loads(event["payload_json"])["telegram_update_id"]))
+            except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+                continue
+        for update_id in analyzed:
+            media = self.db.execute(
+                "SELECT * FROM telegram_media WHERE update_id=?", (update_id,)
+            ).fetchone()
+            if not media or not Path(media["local_path"]).is_file():
+                continue
+            asset = f"ready-reels-{update_id}"
+            if self.db.execute("SELECT 1 FROM assets WHERE id=?", (asset,)).fetchone():
+                return 0
+            stamp = now()
+            workspace = self.root / "assets" / asset
+            folder = workspace / "v1"
+            folder.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "brief": f"Собрать только обложку Reels: {title}",
+                "source": "telegram_ready_reels",
+                "content_kind": "ready_reels",
+                "finding_route": "direct_text",
+                "deliverable": "reels_cover_only",
+                "cover_title": title,
+                "video_path": media["local_path"],
+                "telegram_update_id": update_id,
+            }
+            self.db.execute(
+                """INSERT INTO assets(id,cycle_id,state,factcheck_required,workspace,input_json,created_at,updated_at)
+                   VALUES(?,?,?,?,?,?,?,?)""",
+                (asset, datetime.now(timezone.utc).strftime("C%Y-%m-%d"), "gate_text_approved",
+                 0, str(workspace), json.dumps(payload, ensure_ascii=False), stamp, stamp),
+            )
+            text = (
+                "ФИНАЛЬНЫЙ МАТЕРИАЛ ДЛЯ ТАТЫ\n"
+                "ФОРМАТ: Reels\n"
+                f"ОБЛОЖКА: {title}\n"
+                "ЗАДАЧА: создать одну обложку для уже записанного видео.\n"
+                "Карусель, Stories и новый сценарий не создавать.\n"
+            )
+            path = folder / "text07_final.json"
+            path.write_text(text, encoding="utf-8")
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            self.db.execute(
+                """INSERT INTO artifacts(asset_id,revision,stage,path,sha256,status,created_at)
+                   VALUES(?,1,'text07_final',?,?,'current',?)""",
+                (asset, str(path), digest, stamp),
+            )
+            self.enqueue(asset, 1, "visual09")
+            self.event(asset, 1, "reels.cover_requested", {
+                "stage": "visual09", "title": title, "telegram_update_id": update_id,
+            })
+            return 1
+        return 0
+
     @staticmethod
     def is_ready_reels_caption(caption):
         """Recognize Tata's finished clip without confusing explicit references with it."""
@@ -1160,6 +1221,9 @@ class Orchestrator:
             self.resume_unanalyzed_reels_videos()
         except (OSError, ValueError, urllib.error.URLError) as exc:
             print(f"Ready Reels analysis deferred: {exc}", file=sys.stderr, flush=True)
+        queued_cover = self.queue_ready_reels_cover("Время есть — отдохнуть не получается")
+        if queued_cover:
+            print("Queued one cover-only job for the ready Reels", flush=True)
         self.log_workflow_snapshot()
         last_error = None
         telegram_backoff = max(2.0, float(interval))
