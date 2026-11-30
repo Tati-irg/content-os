@@ -7,6 +7,8 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
+from coordinator.orchestrator import Orchestrator
+
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "coordinator" / "orchestrator.py"
 
@@ -103,6 +105,13 @@ class Flow(unittest.TestCase):
         result = self.call("run-until-blocked")
         self.assertEqual(result["last"]["status"], "blocked")
         self.assertEqual(self.call("status", "no-media")["state"], "visual_files_missing")
+        app = Orchestrator(self.root, config)
+        app.init()
+        self.assertEqual(app.resume_blocked_visuals(), 1)
+        resumed = app.status("no-media")
+        self.assertEqual(resumed["state"], "repairing_visual")
+        self.assertEqual(resumed["revision"], 3)
+        self.assertEqual(app.resume_blocked_visuals(), 0)
 
 
 if __name__ == "__main__":

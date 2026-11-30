@@ -21,7 +21,10 @@ import urllib.request
 import uuid
 import re
 
-from visual_production import produce_visuals
+try:
+    from visual_production import produce_visuals
+except ModuleNotFoundError:  # package import in tests
+    from .visual_production import produce_visuals
 
 STAGES = ("research", "gate_research", "plan06", "gate1", "text07", "factcheck08", "text07_final",
           "gate_text", "visual09", "audit", "package", "gate2", "release")
@@ -669,6 +672,7 @@ class Orchestrator:
         return {"bot": {"id": me.get("id"), "username": me.get("username")}, "topics": found}
 
     def serve(self, interval=2):
+        self.resume_blocked_visuals()
         last_error = None
         print("Content OS coordinator started; Telegram polling is active", flush=True)
         while True:
@@ -683,6 +687,46 @@ class Orchestrator:
                     print(message, file=sys.stderr, flush=True)
                     last_error = message
             time.sleep(interval)
+
+    def resume_blocked_visuals(self):
+        """One-time migration: retry quality-blocked visuals after renderer upgrades."""
+        rows = self.db.execute(
+            "SELECT * FROM assets WHERE state='visual_files_missing' ORDER BY updated_at"
+        ).fetchall()
+        resumed = 0
+        for row in rows:
+            payload = json.loads(row["input_json"])
+            if int(payload.get("visual_autoresume_version", 0)) >= 1:
+                continue
+            asset, old_rev, new_rev = row["id"], row["revision"], row["revision"] + 1
+            payload["visual_autoresume_version"] = 1
+            payload.pop("internal_visual_repair", None)
+            payload.setdefault("system_notes", []).append(
+                "Повтори визуал новым рендером: автоматически перенеси текст на свободную сторону от лица."
+            )
+            preserved = self.db.execute(
+                "SELECT stage,path,sha256 FROM artifacts WHERE asset_id=? AND revision=? AND status='current'",
+                (asset, old_rev),
+            ).fetchall()
+            self.db.execute("UPDATE artifacts SET status='stale' WHERE asset_id=? AND revision=?", (asset, old_rev))
+            self.db.execute(
+                "UPDATE jobs SET status='stale' WHERE asset_id=? AND revision=? AND status IN ('queued','waiting','running')",
+                (asset, old_rev),
+            )
+            self.db.execute(
+                "UPDATE assets SET revision=?,state='repairing_visual',input_json=?,updated_at=? WHERE id=?",
+                (new_rev, json.dumps(payload, ensure_ascii=False), now(), asset),
+            )
+            for item in preserved:
+                if item["stage"] in {"research", "plan06", "text07", "factcheck08", "text07_final"}:
+                    self.db.execute(
+                        """INSERT INTO artifacts(asset_id,revision,stage,path,sha256,status,created_at)
+                        VALUES(?,?,?,?,?,'current',?)""",
+                        (asset, new_rev, item["stage"], item["path"], item["sha256"], now()),
+                    )
+            self.enqueue(asset, new_rev, "visual09")
+            resumed += 1
+        return resumed
 
     def enqueue(self, asset, revision, stage, delay=0):
         key = f"{asset}:{revision}:{stage}"
