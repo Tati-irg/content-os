@@ -92,8 +92,8 @@ const T01 = {
   pills: c => `<div class="pills" style="color:${c}"><div class="pill">психолог · сексолог · гипнолог</div><div class="pill">@irg_psy</div></div>`,
   cnt: (n, c) => `<div class="count" style="color:${c}">${n} ⟶</div>`,
   cover: (s, n) => `<div class="s">${coverPhoto(s, 1.1, [50, 0], 0)}${T01.pills('#F5F5F4')}
-   <div class="fit" style="position:absolute;left:${s.title_left || 70}px;width:${s.title_width || 940}px;top:560px;bottom:150px;display:flex;flex-direction:column;justify-content:flex-end">
-     <div class="h1">${md(s.title)}${s.title2 ? `<br><span class="m">${md(s.title2)}</span>` : ''}</div>
+   <div class="fit" style="position:absolute;left:${s.title_left || 70}px;width:${s.title_width || 940}px;top:${s.title_top || 560}px;bottom:${s.title_bottom || 150}px;display:flex;flex-direction:column;justify-content:flex-end">
+     <div class="h1" style="font-size:${s.title_size || 82}px">${md(s.title)}${s.title2 ? `<br><span class="m">${md(s.title2)}</span>` : ''}</div>
      ${s.label ? `<div><div class="label" style="margin-top:40px">${md(s.label)}</div></div>` : ''}</div>${T01.cnt(n, '#F5F5F4')}</div>`,
   text: (s, n) => s.photo
     ? `<div class="s paper"><div class="mono" style="position:absolute;left:0;top:0;bottom:0;width:440px;${ph(s, 0, 2.4, [50, 40])}"></div>
@@ -196,8 +196,8 @@ const T03 = {
   // title supports [[highlight]] for the accent bar
   hd: t => md(t).replace(/\[\[(.+?)\]\]/g, '<span class="hl">$1</span>'),
   cover: (s, n, light) => `<div class="s d">${coverPhoto(s, 1.45, [0, 24], s.shade === 'corner' ? 140 : s.shade === 'top' ? 180 : 90, light)}${T03.top(n)}
-   <div class="fit" style="position:absolute;left:${s.title_left || 70}px;top:${s.title_top || 190}px;width:${s.title_width || 870}px;bottom:90px">
-     <div class="H">${T03.hd(s.title)}</div>${s.title2 ? `<div class="H2" style="margin-top:22px;width:560px">${md(s.title2)}</div>` : ''}
+   <div class="fit" style="position:absolute;left:${s.title_left || 70}px;top:${s.title_top || 190}px;width:${s.title_width || 870}px;bottom:${s.title_bottom || 90}px">
+     <div class="H" style="font-size:${s.title_size || 88}px">${T03.hd(s.title)}</div>${s.title2 ? `<div class="H2" style="margin-top:22px;width:560px">${md(s.title2)}</div>` : ''}
      ${s.label ? `<div style="width:380px;height:2px;background:rgba(255,255,255,.3);margin:50px 0 36px"></div><div class="box" style="width:440px">
        <div style="font:800 38px/1.15 'Inter Tight';text-transform:uppercase">${md(s.label)}</div></div>` : ''}</div></div>`,
   text: (s, n) => `<div class="s l">${s.photo ? `<div class="soft" style="${ph(s, 0, 1.2, [50, 20])}"></div>` : ''}${T03.top(n)}

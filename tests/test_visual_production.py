@@ -83,7 +83,7 @@ class VisualProductionTest(unittest.TestCase):
         self.assertTrue(apply_face_autofix(spec, diagnostic))
         slide = spec["slides"][0]
         self.assertEqual(slide["title_size"], 70)
-        self.assertEqual(slide["title_bottom"], 230)
+        self.assertEqual(slide["title_bottom"], 150)
         self.assertTrue(slide["hide_cover_nav"])
 
     def test_carousel_requires_eight_to_ten_slides(self):

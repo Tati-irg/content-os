@@ -70,8 +70,8 @@ def apply_face_autofix(spec: dict, diagnostic: str, attempt: int = 0) -> bool:
         if slide.get("layout") != "cover":
             continue
         old_size = int(slide.get("title_size") or 90)
-        new_size = max(42, int(old_size * .78))
-        updates = {"title_size": new_size, "title_top": 110, "title_bottom": 230,
+        new_size = max(30, int(old_size * .78))
+        updates = {"title_size": new_size, "title_top": 70, "title_bottom": 150,
                    "hide_cover_nav": True}
         for field, value in updates.items():
             changed = slide.get(field) != value or changed
