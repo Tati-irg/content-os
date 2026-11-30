@@ -192,6 +192,28 @@ class Flow(unittest.TestCase):
         job = app.db.execute("SELECT status,attempts FROM jobs WHERE asset_id='dead'").fetchone()
         self.assertEqual((job["status"], job["attempts"]), ("queued", 0))
 
+    def test_technical_plan_is_repaired_before_tata_sees_it(self):
+        app = Orchestrator(self.root)
+        app.init()
+        app.submit("bad-plan", "c1", {"topic": "fixture"}, False)
+        folder = self.root / "assets" / "bad-plan" / "v1"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / "plan06.json"
+        path.write_text("READINESS TABLE\nслужебный план")
+        app.db.execute(
+            """INSERT INTO artifacts(asset_id,revision,stage,path,sha256,status,created_at)
+               VALUES('bad-plan',1,'plan06',?,'digest','current','now')""",
+            (str(path),),
+        )
+        app.db.execute("UPDATE jobs SET status='stale' WHERE asset_id='bad-plan'")
+        app.enqueue("bad-plan", 1, "gate1")
+        app.db.execute("UPDATE jobs SET status='waiting' WHERE asset_id='bad-plan' AND stage='gate1'")
+        app.db.execute("UPDATE assets SET state='waiting_gate1' WHERE id='bad-plan'")
+        self.assertEqual(app.resume_technical_plans(), 1)
+        status = app.status("bad-plan")
+        self.assertEqual(status["state"], "repairing_plan_format")
+        self.assertEqual(status["revision"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

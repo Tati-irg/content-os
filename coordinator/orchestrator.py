@@ -441,6 +441,48 @@ class Orchestrator:
         })
         return self.status(asset)
 
+    def human_plan_ready(self, content, payload):
+        """A normal weekly plan may reach Tata only as seven readable day blocks."""
+        if payload.get("finding_route") in {"direct_text", "placement_proposal"}:
+            return True
+        return "ПЛАН ДЛЯ ТАТЫ" in content and len(re.findall(
+            r"(?im)^\s*(?:#{1,4}\s*)?ДЕНЬ\s*(?::|\d+\b)", content
+        )) >= 7
+
+    def return_to_plan(self, asset, note, actor="system:plan-format"):
+        row = self.db.execute("SELECT * FROM assets WHERE id=?", (asset,)).fetchone()
+        rev, new_rev = row["revision"], row["revision"] + 1
+        payload = json.loads(row["input_json"])
+        repair = payload.get("internal_plan_format_repair") or {}
+        payload["internal_plan_format_repair"] = {
+            "attempt": int(repair.get("attempt", 0)) + 1,
+            "instruction": note,
+        }
+        payload.setdefault("system_notes", []).append(note)
+        preserved = self.db.execute(
+            "SELECT stage,path,sha256 FROM artifacts WHERE asset_id=? AND revision=? AND status='current'",
+            (asset, rev),
+        ).fetchall()
+        self.db.execute("UPDATE artifacts SET status='stale' WHERE asset_id=? AND revision=?", (asset, rev))
+        self.db.execute(
+            "UPDATE jobs SET status='stale' WHERE asset_id=? AND revision=? AND status IN ('queued','waiting','running')",
+            (asset, rev),
+        )
+        self.db.execute(
+            "UPDATE assets SET revision=?,state='repairing_plan_format',input_json=?,updated_at=? WHERE id=?",
+            (new_rev, json.dumps(payload, ensure_ascii=False), now(), asset),
+        )
+        for item in preserved:
+            if item["stage"] == "research":
+                self.db.execute(
+                    """INSERT INTO artifacts(asset_id,revision,stage,path,sha256,status,created_at)
+                       VALUES(?,?,?,?,?,'current',?)""",
+                    (asset, new_rev, item["stage"], item["path"], item["sha256"], now()),
+                )
+        self.enqueue(asset, new_rev, "plan06")
+        self.event(asset, new_rev, "plan.format_repairing", {"actor": actor})
+        return self.status(asset)
+
     def telegram_deliver(self, event_id, event):
         thread, topic = self.telegram_topic(event)
         kind, asset = event.get("event"), str(event.get("asset_id") or "")
@@ -807,6 +849,7 @@ class Orchestrator:
             print(f"Reading topic setup error: {exc}", file=sys.stderr, flush=True)
         self.recover_interrupted_jobs()
         self.resume_blocked_visuals()
+        self.resume_technical_plans()
         self.reconcile_orphaned_workflows()
         self.log_workflow_snapshot()
         last_error = None
@@ -893,6 +936,36 @@ class Orchestrator:
             resumed += 1
         return resumed
 
+    def resume_technical_plans(self):
+        """Remove an unreadable plan from Gate 1 and repair it under the hood."""
+        repaired = 0
+        rows = self.db.execute("SELECT * FROM assets WHERE state='waiting_gate1'").fetchall()
+        for row in rows:
+            artifact = self.db.execute(
+                """SELECT path FROM artifacts WHERE asset_id=? AND revision=?
+                   AND stage='plan06' AND status='current'""",
+                (row["id"], row["revision"]),
+            ).fetchone()
+            if not artifact or not Path(artifact["path"]).is_file():
+                continue
+            content = Path(artifact["path"]).read_text(encoding="utf-8")
+            payload = json.loads(row["input_json"])
+            if self.human_plan_ready(content, payload):
+                continue
+            if int((payload.get("internal_plan_format_repair") or {}).get("attempt", 0)) >= 3:
+                continue
+            self.return_to_plan(
+                row["id"],
+                "Покажи план полностью человеческим языком: начни строкой «ПЛАН ДЛЯ ТАТЫ», "
+                "затем дай ровно семь отдельных блоков по дням. Служебные таблицы и технические "
+                "поля Тате не показывай.",
+                "system:startup-plan-format",
+            )
+            repaired += 1
+        if repaired:
+            print(f"Returned {repaired} technical plan(s) for human-format repair", flush=True)
+        return repaired
+
     def reconcile_orphaned_workflows(self):
         """Restore the next job when asset state and durable queue drift apart."""
         recovered = 0
@@ -975,9 +1048,11 @@ class Orchestrator:
             "revising_text": "text07",
             "repairing_visual": "visual09",
             "repairing_handoff": "plan06",
+            "repairing_plan_format": "plan06",
         }
         assets = self.db.execute(
-            "SELECT * FROM assets WHERE state IN ('revising_text','repairing_visual','repairing_handoff')"
+            """SELECT * FROM assets WHERE state IN
+               ('revising_text','repairing_visual','repairing_handoff','repairing_plan_format')"""
         ).fetchall()
         for asset in assets:
             stage = stage_for_state[asset["state"]]
@@ -1095,6 +1170,29 @@ class Orchestrator:
             self.event(asset, rev, "stage.started", {"stage": stage})
             path, digest = self._adapter(asset, rev, stage)
             content = path.read_text(encoding="utf-8")
+            if stage == "plan06" and self.config.get("commands", {}).get("plan06"):
+                asset_row = self.db.execute("SELECT input_json FROM assets WHERE id=?", (asset,)).fetchone()
+                payload = json.loads(asset_row["input_json"])
+                if not self.human_plan_ready(content, payload):
+                    self.db.execute(
+                        "UPDATE jobs SET status='done',lease_owner=NULL,lease_until=NULL,updated_at=? WHERE id=?",
+                        (now(), job["id"]),
+                    )
+                    attempt = int((payload.get("internal_plan_format_repair") or {}).get("attempt", 0))
+                    if attempt < 3:
+                        self.return_to_plan(
+                            asset,
+                            "Пересобери план без участия Таты: первая часть начинается точной строкой "
+                            "«ПЛАН ДЛЯ ТАТЫ» и содержит семь отдельных дневных блоков. Не показывай "
+                            "служебную таблицу, ID, статусы и технические поля.",
+                        )
+                        return {"status": "repairing", "asset_id": asset, "stage": "plan06"}
+                    self.db.execute(
+                        "UPDATE assets SET state='internal_plan_format_blocked',updated_at=? WHERE id=?",
+                        (now(), asset),
+                    )
+                    self.event(asset, rev, "plan.format_blocked", {"attempt": attempt})
+                    return {"status": "blocked", "asset_id": asset, "stage": "plan06"}
             if stage == "visual09" and self.config.get("commands", {}).get("visual09"):
                 workspace = Path(self.db.execute("SELECT workspace FROM assets WHERE id=?", (asset,)).fetchone()["workspace"])
                 folder = workspace / f"v{rev}"
