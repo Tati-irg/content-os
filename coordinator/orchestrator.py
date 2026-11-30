@@ -607,18 +607,34 @@ class Orchestrator:
         value = value.strip()
         if not value:
             raise ValueError("Пустое сообщение")
-        if topic == "publication/gates" and re.fullmatch(
+        publication_topics = {"publication/gates", "publication", "publications", "release"}
+        if topic in publication_topics and re.fullmatch(
             r"(?i)\s*утверждаю\s*[,;:\u2014-]?\s*публикуй[.!]?\s*", value
         ):
-            candidates = self.db.execute(
+            possible = self.db.execute(
                 """SELECT * FROM assets
                    WHERE state IN ('waiting_release','release_authorized')
                    ORDER BY updated_at DESC"""
             ).fetchall()
-            if len(candidates) != 1:
+            candidates = []
+            queued_ready = []
+            for candidate in possible:
+                candidate_payload = json.loads(candidate["input_json"])
+                already_queued = self.db.execute(
+                    "SELECT 1 FROM publications WHERE asset_id=? AND revision=?",
+                    (candidate["id"], candidate["revision"]),
+                ).fetchone()
+                if candidate_payload.get("content_kind") == "ready_reels" and not already_queued:
+                    candidates.append(candidate)
+                elif candidate_payload.get("content_kind") == "ready_reels" and already_queued:
+                    queued_ready.append(candidate)
+            if not candidates:
+                if queued_ready:
+                    raise ValueError("Этот материал уже передан в публикацию; повтор заблокирован")
                 raise ValueError("Не нашла один готовый к выпуску материал")
-            asset = candidates[0]["id"]
-            if candidates[0]["state"] == "waiting_release":
+            current = candidates[0]
+            asset = current["id"]
+            if current["state"] == "waiting_release":
                 self.decide(asset, "release", "approved", f"{source}:{user_id}", value)
             response = self.queue_ready_reels_publication(asset)
             return response, "publish"
@@ -1178,6 +1194,11 @@ class Orchestrator:
             thread = message.get("message_thread_id")
             topics = self.config.get("telegram", {}).get("topics", {})
             topic = next((name for name, value in topics.items() if value == thread), None)
+            publication_thread = topics.get("publication/gates")
+            if publication_thread is not None and str(publication_thread) == str(thread):
+                # Persisted topic aliases must not divert a release confirmation
+                # into the ordinary editorial-gate handler.
+                topic = "publication/gates"
             match = command.fullmatch(text_value.strip())
             status, reason = "ignored", "unsupported_message"
             response, reply_text = None, None

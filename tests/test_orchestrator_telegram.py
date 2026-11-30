@@ -149,6 +149,40 @@ class Telegram(unittest.TestCase):
         self.assertTrue(restored.is_file())
         self.assertEqual(restored.read_bytes(), b"restored-video")
 
+    def test_publication_alias_routes_exact_release_command(self):
+        app = self.app(); app.init()
+        video = self.root / "alias.mp4"; video.write_bytes(b"video")
+        workspace = self.root / "assets" / "ready-reels-alias"
+        visual = workspace / "v1" / "visual_files"; visual.mkdir(parents=True)
+        (visual / "cover.jpg").write_bytes(b"jpeg")
+        stamp = orchestrator.now()
+        app.db.execute(
+            """INSERT INTO assets
+               (id,cycle_id,state,factcheck_required,workspace,input_json,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?,?)""",
+            ("ready-reels-alias", "cycle", "waiting_release", 0, str(workspace),
+             json.dumps({"content_kind": "ready_reels", "video_path": str(video),
+                         "cover_title": "Title"}), stamp, stamp),
+        )
+        app.db.execute(
+            """INSERT INTO jobs
+               (asset_id,revision,stage,status,idempotency_key,available_at,created_at,updated_at)
+               VALUES(?,1,'release','waiting',?,?,?,?)""",
+            ("ready-reels-alias", "ready-reels-alias:1:release", stamp, stamp, stamp),
+        )
+        app.db.execute(
+            """INSERT INTO decisions(asset_id,revision,gate,decision,actor,note,created_at)
+               VALUES(?,1,'gate2','approved','tata','approved cover',?)""",
+            ("ready-reels-alias", stamp),
+        )
+        with patch.object(orchestrator, "queue_autopost",
+                          return_value={"slot_id": "ready-reels-alias-v1", "commit": "abc"}):
+            result, route = app.telegram_apply_topic_text(
+                "publications", "Утверждаю публикуй", "42", 99, 100
+            )
+        self.assertEqual(route, "publish")
+        self.assertEqual(result["status"], "queued_for_publication")
+
     @patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "super-secret"}, clear=False)
     def test_topic_routing_and_delivery_ledger(self):
         with patch("urllib.request.urlopen", self.urlopen):
