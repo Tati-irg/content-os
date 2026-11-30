@@ -364,6 +364,21 @@ class Orchestrator:
             })
         return len(scripts)
 
+    @staticmethod
+    def select_reels_script(scripts, caption):
+        """Select one script only when the upload identifies it unambiguously."""
+        if len(scripts) == 1:
+            return scripts[0]
+        day = re.search(r"(?i)\bден(?:ь|я)\s*[:№#-]?\s*(\d{1,2})\b", str(caption or ""))
+        if day:
+            number = day.group(1)
+            matches = [item for item in scripts if re.search(
+                rf"(?im)^\s*(?:#{{1,4}}\s*)?ДЕНЬ\s*{re.escape(number)}\b", item
+            )]
+            if len(matches) == 1:
+                return matches[0]
+        return None
+
     def analyze_reels_video(self, path, mime, caption=""):
         """Transcribe a ready Reels video and compare it with the current approved script."""
         data = Path(path).read_bytes()
@@ -373,10 +388,13 @@ class Orchestrator:
             """SELECT a.id,a.revision FROM assets a
                JOIN artifacts r ON r.asset_id=a.id AND r.revision=a.revision
                  AND r.stage='text07_final' AND r.status='current'
+               JOIN decisions d ON d.asset_id=a.id AND d.revision=a.revision
+                 AND d.gate='gate_text' AND d.decision='approved'
                WHERE a.state!='superseded_weekly_plan'
-               ORDER BY a.updated_at DESC LIMIT 1"""
+               ORDER BY d.id DESC LIMIT 1"""
         ).fetchone()
         scripts = self.current_reels_scripts(latest["id"], latest["revision"]) if latest else []
+        selected_script = self.select_reels_script(scripts, caption)
         key = os.environ.get("GEMINI_API_KEY", "").strip()
         if not key:
             raise ValueError("Не подключена проверка речи Reels")
@@ -385,14 +403,22 @@ class Orchestrator:
             "GEMINI_API_BASE", "https://generativelanguage.googleapis.com/v1beta"
         ).rstrip("/")
         api_url = f"{endpoint}/models/{urllib.parse.quote(model, safe='')}:generateContent?key={urllib.parse.quote(key)}"
-        prompt = (
-            "Точно расшифруй русскую речь Таты из готового Reels. Затем сравни её с "
-            "утверждённым сценарием ниже. Обычные изменения своими словами допустимы. "
-            "Отдельно отметь только изменение смысла, новый проверяемый факт, медицинское/"
-            "психологическое обещание или этический риск. Ответ дай кратко: РАСШИФРОВКА; "
-            "ЧТО СКАЗАНО СВОИМИ СЛОВАМИ; ИЗМЕНЕНИЯ СМЫСЛА; ВЕРДИКТ.\n\n"
-            f"Подпись видео: {caption}\n\nУтверждённые Reels:\n" + "\n\n".join(scripts)
-        )
+        if selected_script:
+            prompt = (
+                "Точно расшифруй русскую речь Таты из готового Reels. Затем сравни её только с одним "
+                "утверждённым сценарием ниже. Обычные изменения своими словами допустимы. "
+                "Отдельно отметь только изменение смысла, новый проверяемый факт, медицинское/"
+                "психологическое обещание или этический риск. Ответ дай кратко: РАСШИФРОВКА; "
+                "ЧТО СКАЗАНО СВОИМИ СЛОВАМИ; ИЗМЕНЕНИЯ СМЫСЛА; ВЕРДИКТ.\n\n"
+                f"Подпись видео: {caption}\n\nУтверждённый сценарий:\n{selected_script}"
+            )
+        else:
+            prompt = (
+                "Точно расшифруй русскую речь Таты из видео. Не сравнивай её со сценариями и не выноси вердикт "
+                "о совпадении: конкретный сценарий не определён. Отметь только новые проверяемые факты, "
+                "медицинские/психологические обещания или этический риск. Ответ: РАСШИФРОВКА; ФАКТЫ И РИСКИ.\n\n"
+                f"Подпись видео: {caption}"
+            )
         body = {"contents": [{"parts": [
             {"text": prompt},
             {"inline_data": {"mime_type": mime or "video/mp4",
@@ -411,6 +437,11 @@ class Orchestrator:
         analysis = "\n".join(item.get("text", "") for item in parts if item.get("text")).strip()
         if not analysis:
             raise ValueError("Проверка Reels не вернула расшифровку")
+        if not selected_script:
+            analysis = (
+                "⚠️ Сценарий для сравнения не определён однозначно. "
+                "Вердикт о расхождении не выносился.\n\n" + analysis
+            )
         if latest:
             self.record_ai_usage(latest["id"], latest["revision"], "reels_actual_speech",
                                  model, result.get("usageMetadata") or {})

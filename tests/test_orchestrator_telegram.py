@@ -479,6 +479,20 @@ READINESS TABLE SECRET""")
         self.assertFalse(app.is_ready_reels_caption("Шаблон обложки для Reels"))
         self.assertFalse(app.is_ready_reels_caption("Пример ролика"))
 
+    def test_reels_script_is_selected_only_unambiguously(self):
+        scripts = ["ДЕНЬ 4\nСценарий A", "ДЕНЬ 7\nСценарий B"]
+        self.assertIsNone(orchestrator.Orchestrator.select_reels_script(
+            scripts, "Сегодняшний ролик"
+        ))
+        self.assertEqual(
+            orchestrator.Orchestrator.select_reels_script(scripts, "Reels, день 7"),
+            scripts[1],
+        )
+        self.assertEqual(
+            orchestrator.Orchestrator.select_reels_script([scripts[0]], "Готовый Reels"),
+            scripts[0],
+        )
+
     def test_text_approval_with_amendment_is_applied_before_visuals(self):
         app = self.app(); app.init()
         app.submit("conditional", "c1", {"topic": "fixture"}, False)
