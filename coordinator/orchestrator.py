@@ -330,6 +330,19 @@ class Orchestrator:
             response = self.submit(asset, datetime.now(timezone.utc).strftime("C%Y-%m-%d"),
                                    payload, True, f"telegram:{update_id}")
             return response, "new_live"
+        if topic in {"text07", "visual09"} and re.search(
+            r"\b(?:перепиши|переделай|верни\s+на\s+правк\w*)\b.*\bтекст\w*\b|"
+            r"\bтекст\w*\b.*\b(?:перепиши|переделай|на\s+правк\w*)\b", value, re.I
+        ):
+            current = self.db.execute(
+                """SELECT * FROM assets
+                   WHERE state IN ('waiting_gate2','gate2_rejected','visual_files_missing',
+                                   'gate_text_approved','revising','repairing_visual')
+                   ORDER BY updated_at DESC LIMIT 1"""
+            ).fetchone()
+            if not current:
+                raise ValueError("Не нашла текущий недельный материал для возврата к текстам")
+            return self.return_to_text(current["id"], value, f"{source}:{user_id}"), "return_to_text"
         gate_by_topic = {"plan06": "gate1", "text07": "gate_text",
                          "factcheck08": "gate_text", "visual09": "gate2",
                          "publication/gates": "gate2"}
@@ -358,6 +371,43 @@ class Orchestrator:
         response = self.decide(waiting[0]["id"], gate, "approved" if approve else "rejected",
                                f"{source}:{user_id}", value)
         return response, "approve" if approve else "feedback"
+
+    def return_to_text(self, asset, note, actor="telegram"):
+        """Rewind an approved-plan material from visuals to writing without repeating research."""
+        row = self.db.execute("SELECT * FROM assets WHERE id=?", (asset,)).fetchone()
+        if not row:
+            raise ValueError("unknown asset")
+        rev, new_rev = row["revision"], row["revision"] + 1
+        payload = json.loads(row["input_json"])
+        payload.setdefault("tata_feedback", []).append({
+            "gate": "gate_text", "note": note, "revision": rev, "actor": actor,
+            "instruction": "Переписать тексты всей утверждённой недели; план и темы не менять.",
+        })
+        preserved = self.db.execute(
+            "SELECT stage,path,sha256 FROM artifacts WHERE asset_id=? AND revision=? AND status='current'",
+            (asset, rev),
+        ).fetchall()
+        self.db.execute("UPDATE artifacts SET status='stale' WHERE asset_id=? AND revision=?", (asset, rev))
+        self.db.execute(
+            "UPDATE jobs SET status='stale' WHERE asset_id=? AND revision=? AND status IN ('queued','waiting','running')",
+            (asset, rev),
+        )
+        self.db.execute(
+            "UPDATE assets SET revision=?,state='revising_text',input_json=?,updated_at=? WHERE id=?",
+            (new_rev, json.dumps(payload, ensure_ascii=False), now(), asset),
+        )
+        for item in preserved:
+            if item["stage"] in {"research", "plan06"}:
+                self.db.execute(
+                    """INSERT INTO artifacts(asset_id,revision,stage,path,sha256,status,created_at)
+                       VALUES(?,?,?,?,?,'current',?)""",
+                    (asset, new_rev, item["stage"], item["path"], item["sha256"], now()),
+                )
+        self.enqueue(asset, new_rev, "text07")
+        self.event(asset, new_rev, "workflow.returned_to_text", {
+            "note": note, "actor": actor, "label": "human revision",
+        })
+        return self.status(asset)
 
     def telegram_deliver(self, event_id, event):
         thread, topic = self.telegram_topic(event)
@@ -486,6 +536,8 @@ class Orchestrator:
             parts = ["⚠️ <b>Визуал остановлен проверкой качества</b>\n" + detail]
         elif kind == "visual.repairing":
             return
+        elif kind == "workflow.returned_to_text":
+            parts = ["✍️ <b>Материал возвращён к текстам</b>\nПлан и темы сохранены. Тексты всей недели переписываются, затем автоматически пройдут проверку науки. Старый визуал больше не используется."]
         elif kind == "stage.started":
             stage = event.get("stage")
             if stage in {"text07", "factcheck08", "text07_final"}:
@@ -633,6 +685,8 @@ class Orchestrator:
                         reply_text = "✅ Прямой эфир принят в работу. Подготовлю структуру, примеры и проверенный сценарий."
                     elif routed == "feedback":
                         reply_text = "✅ Правки приняты. Запущена новая редакция."
+                    elif routed == "return_to_text":
+                        reply_text = "✅ Материал возвращён к текстам. План сохранён; старый визуал отменён."
                 except ValueError as exc:
                     status, reason = "rejected", str(exc)
                     reply_text = f"⚠️ Сообщение не применено: {exc}"

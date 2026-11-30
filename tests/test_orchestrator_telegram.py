@@ -305,5 +305,24 @@ READINESS TABLE SECRET""")
         self.assertEqual(response["revision"], 2)
         self.assertEqual(app.status("old")["state"], "waiting_gate1")
 
+    def test_text_topic_can_rewind_visual_material_to_weekly_texts(self):
+        app = self.app(); app.init()
+        app.submit("week", "c", {"brief": "Неделя"}, False)
+        app.db.execute("UPDATE assets SET state='waiting_gate2' WHERE id='week'")
+        response, routed = app.telegram_apply_topic_text(
+            "text07", "Перепиши тексты всей недели, план и темы сохрани", "42", 50, 13
+        )
+        self.assertEqual(routed, "return_to_text")
+        self.assertEqual(response["state"], "revising_text")
+        self.assertEqual(response["revision"], 2)
+        job = app.db.execute(
+            "SELECT status FROM jobs WHERE asset_id='week' AND revision=2 AND stage='text07'"
+        ).fetchone()
+        self.assertEqual(job["status"], "queued")
+        payload = json.loads(app.db.execute(
+            "SELECT input_json FROM assets WHERE id='week'"
+        ).fetchone()[0])
+        self.assertIn("Перепиши тексты всей недели", payload["tata_feedback"][-1]["note"])
+
 
 if __name__ == "__main__": unittest.main()
