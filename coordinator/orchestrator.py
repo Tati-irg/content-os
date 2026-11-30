@@ -530,11 +530,31 @@ class Orchestrator:
                     sorted(artifact.parent.rglob("*.png")) + sorted(artifact.parent.rglob("*.jpg"))
                 ) if "_photos" not in item.parts]
                 parts = ["🎨 <b>Визуальные файлы готовы</b>\nНиже отправлены сами изображения. Проверь текст, лицо, кадрирование и порядок слайдов."]
-                for image_path in media:
+                for media_number, image_path in enumerate(media, start=10000):
+                    exists = self.db.execute(
+                        "SELECT status FROM telegram_deliveries WHERE event_id=? AND part=?",
+                        (event_id, media_number),
+                    ).fetchone()
+                    if exists and exists["status"] == "sent":
+                        continue
+                    stamp = now()
+                    self.db.execute("""INSERT OR IGNORE INTO telegram_deliveries
+                      (event_id,part,chat_id,thread_id,status,created_at,updated_at)
+                      VALUES(?,?,?,?,?,?,?)""",
+                      (event_id, media_number, self.telegram_chat_id, thread, "pending", stamp, stamp))
                     try:
-                        self.telegram_send_photo(image_path, thread, image_path.name)
-                    except ValueError:
-                        parts.append("⚠️ Не удалось отправить файл: " + html.escape(image_path.name))
+                        reply = self.telegram_send_photo(image_path, thread, image_path.name)
+                        self.db.execute(
+                            """UPDATE telegram_deliveries SET status='sent',message_id=?,last_error=NULL,
+                               updated_at=? WHERE event_id=? AND part=?""",
+                            (reply.get("message_id"), now(), event_id, media_number),
+                        )
+                    except (OSError, ValueError, urllib.error.URLError) as exc:
+                        self.db.execute(
+                            """UPDATE telegram_deliveries SET status='failed',last_error=?,updated_at=?
+                               WHERE event_id=? AND part=?""",
+                            (str(exc), now(), event_id, media_number),
+                        )
             else:
                 parts = ["✅ <b>Этап завершён</b>\nМатериал продолжил движение по конвейеру."]
         elif kind == "gate.waiting":
@@ -606,9 +626,32 @@ class Orchestrator:
                 reply = self.telegram_call("sendMessage", values)
                 self.db.execute("UPDATE telegram_deliveries SET status='sent',message_id=?,updated_at=? WHERE event_id=? AND part=?",
                                 (reply.get("message_id"), now(), event_id, number))
-            except ValueError as exc:
+            except (OSError, ValueError, urllib.error.URLError) as exc:
                 self.db.execute("UPDATE telegram_deliveries SET status='failed',last_error=?,updated_at=? WHERE event_id=? AND part=?",
                                 (str(exc), now(), event_id, number))
+
+    def retry_telegram_deliveries(self, limit=20):
+        """Deliver queued Telegram output after connectivity returns, without duplicates."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(seconds=15)).isoformat()
+        rows = self.db.execute(
+            """SELECT DISTINCT e.* FROM telegram_deliveries d
+               JOIN events e ON e.id=d.event_id
+               WHERE d.status IN ('pending','failed') AND d.updated_at<=?
+               ORDER BY e.id LIMIT ?""",
+            (cutoff, limit),
+        ).fetchall()
+        delivered = 0
+        for row in rows:
+            event = {"at": row["created_at"], "asset_id": row["asset_id"],
+                     "revision": row["revision"], "event": row["type"],
+                     **json.loads(row["payload_json"])}
+            try:
+                self.telegram_deliver(row["id"], event)
+                delivered += 1
+            except (OSError, ValueError, urllib.error.URLError):
+                # Keep the ledger entry pending; the next cycle will retry it.
+                continue
+        return delivered
 
     def allowed_telegram_users(self):
         raw = os.environ.get("TELEGRAM_ALLOWED_USER_IDS", "")
@@ -776,6 +819,10 @@ class Orchestrator:
                 if message != last_error:
                     print(message, file=sys.stderr, flush=True)
                     last_error = message
+            try:
+                self.retry_telegram_deliveries()
+            except (OSError, ValueError, urllib.error.URLError) as exc:
+                print(f"Telegram delivery retry error: {exc}", file=sys.stderr, flush=True)
             try:
                 self.run_until_blocked()
             except (OSError, ValueError, urllib.error.URLError) as exc:

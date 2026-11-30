@@ -60,6 +60,29 @@ class Telegram(unittest.TestCase):
             self.assertIn("Утверждаю план", decisions[0]["text"][0])
             self.assertNotIn("/approve", decisions[0]["text"][0])
 
+    @patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "super-secret"}, clear=False)
+    def test_failed_delivery_is_retried_without_duplicate(self):
+        app = self.app(); app.init()
+        with patch.object(app, "telegram_call", side_effect=ValueError("offline")):
+            app.event("asset", 1, "gate.waiting", {"gate": "gate1", "label": "[GATE]"})
+        failed = app.db.execute(
+            "SELECT * FROM telegram_deliveries ORDER BY event_id DESC LIMIT 1"
+        ).fetchone()
+        self.assertEqual(failed["status"], "failed")
+        app.db.execute(
+            "UPDATE telegram_deliveries SET updated_at='2000-01-01T00:00:00+00:00' WHERE event_id=?",
+            (failed["event_id"],),
+        )
+        with patch.object(app, "telegram_call", return_value={"message_id": 77}) as send:
+            self.assertEqual(app.retry_telegram_deliveries(), 1)
+            self.assertEqual(app.retry_telegram_deliveries(), 0)
+        self.assertEqual(send.call_count, 1)
+        sent = app.db.execute(
+            "SELECT * FROM telegram_deliveries WHERE event_id=? AND part=?",
+            (failed["event_id"], failed["part"]),
+        ).fetchone()
+        self.assertEqual(sent["status"], "sent")
+
     def test_creates_and_persists_missing_reading_topic_once(self):
         app = self.app(); app.init()
         with patch.object(app, "telegram_call", side_effect=[{"message_thread_id": 18}, {"message_id": 1}]) as call:
