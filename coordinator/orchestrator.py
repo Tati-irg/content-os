@@ -250,11 +250,25 @@ class Orchestrator:
             waiting = self.db.execute(
                 "SELECT * FROM assets WHERE state='waiting_gate_research' ORDER BY updated_at DESC LIMIT 1"
             ).fetchall()
-            if waiting and re.search(r"\b(да|отправ(?:ить|ляй)|в\s+план)\b", value, re.I) and not re.search(r"\b(нет|не\s+отправ)\b", value, re.I):
+            if waiting and re.search(r"\b(текст\s+сейчас|напиши\s+текст|сама\s+опубликую|самостоятельно\s+опубликую)\b", value, re.I):
+                row = self.db.execute("SELECT input_json FROM assets WHERE id=?", (waiting[0]["id"],)).fetchone()
+                payload = json.loads(row["input_json"])
+                payload["finding_route"] = "direct_text"
+                self.db.execute("UPDATE assets SET input_json=?,updated_at=? WHERE id=?",
+                                (json.dumps(payload, ensure_ascii=False), now(), waiting[0]["id"]))
                 response = self.decide(waiting[0]["id"], "gate_research", "approved",
                                        f"{source}:{user_id}", value)
                 return response, "approve"
-            if waiting and re.search(r"\b(нет|не\s+отправ|оставь\s+в\s+находках)\b", value, re.I):
+            if waiting and re.search(r"\b(да|отправ(?:ить|ляй)|в\s+план)\b", value, re.I) and not re.search(r"\b(нет|не\s+отправ)\b", value, re.I):
+                row = self.db.execute("SELECT input_json FROM assets WHERE id=?", (waiting[0]["id"],)).fetchone()
+                payload = json.loads(row["input_json"])
+                payload["finding_route"] = "placement_proposal"
+                self.db.execute("UPDATE assets SET input_json=?,updated_at=? WHERE id=?",
+                                (json.dumps(payload, ensure_ascii=False), now(), waiting[0]["id"]))
+                response = self.decide(waiting[0]["id"], "gate_research", "approved",
+                                       f"{source}:{user_id}", value)
+                return response, "approve"
+            if waiting and re.search(r"\b(нет|не\s+отправ|не\s+бер[её]м|оставь\s+в\s+находках)\b", value, re.I):
                 response = self.decide(waiting[0]["id"], "gate_research", "rejected",
                                        f"{source}:{user_id}", value)
                 return response, "reject"
@@ -315,7 +329,9 @@ class Orchestrator:
             artifact = Path(event.get("path", ""))
             if artifact.is_file():
                 content = artifact.read_text(encoding="utf-8").strip()
-            if stage == "plan06" and event.get("internal_repair"):
+            if stage == "plan06" and event.get("direct_text"):
+                parts = []
+            elif stage == "plan06" and event.get("internal_repair"):
                 parts = ["✅ <b>Служебная передача исправлена</b>\nУтверждённые темы сохранены. План автоматически снова передан автору текстов. Тате ничего делать не нужно."]
             elif stage == "research":
                 summary = ""
@@ -360,6 +376,8 @@ class Orchestrator:
                     human = content.split("ТЕХНИЧЕСКОЕ ПРИЛОЖЕНИЕ", 1)[0]
                     if "ФИНАЛЬНЫЙ ПАКЕТ ДЛЯ ТАТЫ" in human:
                         human = human.split("ФИНАЛЬНЫЙ ПАКЕТ ДЛЯ ТАТЫ", 1)[1]
+                    elif "ФИНАЛЬНЫЙ МАТЕРИАЛ ДЛЯ ТАТЫ" in human:
+                        human = human.split("ФИНАЛЬНЫЙ МАТЕРИАЛ ДЛЯ ТАТЫ", 1)[1]
                     day_match = re.search(r"(?im)^\s*(?:#{1,4}\s*)?ДЕНЬ\s*1\b", human)
                     if day_match:
                         human = human[day_match.start():]
@@ -389,8 +407,8 @@ class Orchestrator:
         elif kind == "gate.waiting":
             gate = str(event.get("gate"))
             instructions = {
-                "gate_research": ("Исследование находки завершено.", "«Исследования и находки»",
-                                  "Если тема нужна для контент-плана, напиши: «Да, в план». Если пока не нужна — напиши: «Нет, оставить в находках»."),
+                "gate_research": ("Исследование и научная проверка находки завершены.", "«Исследования и находки»",
+                                  "Выбери один вариант:\n• «В план» — получить варианты дат и возможных перестановок;\n• «Текст сейчас» — подготовить готовый материал для самостоятельной публикации;\n• «Не берём» — сохранить только в находках."),
                 "gate1": ("План готов для твоего решения.", "«План недели»",
                           "Если всё подходит, напиши там: «Утверждаю план». Если нет — напиши или надиктуй правки."),
                 "gate_text": ("Текст готов для твоего решения.", "«Тексты и одобрения»",
@@ -757,17 +775,20 @@ class Orchestrator:
             if stage == "research" and not payload.get("research_plan_confirmation_required"):
                 next_stage = "plan06"
             internal_repair = False
+            direct_text = False
             if stage == "plan06":
                 current = self.db.execute("SELECT input_json FROM assets WHERE id=?", (asset,)).fetchone()
-                internal_repair = bool(json.loads(current["input_json"]).get("internal_handoff_repair"))
-                if internal_repair:
+                current_payload = json.loads(current["input_json"])
+                internal_repair = bool(current_payload.get("internal_handoff_repair"))
+                direct_text = current_payload.get("finding_route") == "direct_text"
+                if internal_repair or direct_text:
                     next_stage = "text07"
             if next_stage == "factcheck08" and not row["factcheck_required"]:
                 self.event(asset, rev, "stage.skipped", {"stage": "factcheck08", "reason": "not required"})
                 next_stage = "text07_final"
             self.enqueue(asset, rev, next_stage)
             self.db.execute("UPDATE assets SET state=?,updated_at=? WHERE id=?", (f"{stage}_done", now(), asset))
-            self.event(asset, rev, "stage.completed", {"stage": stage, "label": LABELS.get(stage, "[SYSTEM]"), "path": str(path), "sha256": digest, "internal_repair": internal_repair, "requires_plan_confirmation": bool(payload.get("research_plan_confirmation_required"))})
+            self.event(asset, rev, "stage.completed", {"stage": stage, "label": LABELS.get(stage, "[SYSTEM]"), "path": str(path), "sha256": digest, "internal_repair": internal_repair, "direct_text": direct_text, "requires_plan_confirmation": bool(payload.get("research_plan_confirmation_required"))})
             return {"status": "done", "asset_id": asset, "stage": stage, "sha256": digest}
         except Exception as exc:
             terminal = job["attempts"] >= job["max_attempts"]

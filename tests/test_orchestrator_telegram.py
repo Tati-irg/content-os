@@ -229,6 +229,10 @@ READINESS TABLE SECRET""")
         )
         self.assertEqual(approval_route, "approve")
         self.assertEqual(approved["state"], "gate_research_approved")
+        approved_payload = json.loads(app.db.execute(
+            "SELECT input_json FROM assets WHERE id=?", (approved["id"],)
+        ).fetchone()[0])
+        self.assertEqual(approved_payload["finding_route"], "placement_proposal")
 
         response, routed = app.telegram_apply_topic_text(
             "visual09", "Новый кейс. Женщина не разрешает себе отдыхать", "42", 31, 11,
@@ -238,6 +242,25 @@ READINESS TABLE SECRET""")
             "SELECT input_json FROM assets WHERE id=?", (response["id"],)
         ).fetchone()[0])
         self.assertEqual(case_payload["content_kind"], "composite_case")
+
+    def test_research_finding_can_bypass_calendar_for_direct_text(self):
+        app = self.app(); app.init()
+        response = app.submit("finding", "c", {
+            "brief": "source", "source": "telegram_text",
+            "research_plan_confirmation_required": True,
+        }, True)
+        app.run_until_blocked()
+        self.assertEqual(app.status(response["id"])["state"], "waiting_gate_research")
+        approved, routed = app.telegram_apply_topic_text(
+            "research", "Текст сейчас, сама опубликую", "42", 99, 10
+        )
+        self.assertEqual(routed, "approve")
+        result = app.run_until_blocked()
+        self.assertEqual(result["last"]["gate"], "gate_text")
+        payload = json.loads(app.db.execute(
+            "SELECT input_json FROM assets WHERE id='finding'"
+        ).fetchone()[0])
+        self.assertEqual(payload["finding_route"], "direct_text")
 
     def test_topic_feedback_uses_latest_material_when_old_waiting_items_exist(self):
         app = self.app(); app.init()
