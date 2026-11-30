@@ -400,8 +400,7 @@ class Orchestrator:
                         summary = "Материалы проверены и переданы автору для финальной редакции. Подробный служебный отчёт сохранён под капотом."
                     parts = ["🔬 <b>Короткая сводка проверки науки</b>\n\n" + html.escape(summary[:3300])]
             elif stage == "visual09":
-                chunks = [content[i:i+3300] for i in range(0, len(content), 3300)] or ["Визуал не получен."]
-                parts = ["🎨 <b>Визуал на согласование</b>"] + [html.escape(x) for x in chunks]
+                parts = ["🎨 <b>Визуальные файлы готовы</b>\nСлужебный отчёт сохранён под капотом. На согласование должны быть отправлены сами изображения, а не техническое описание."]
             else:
                 parts = ["✅ <b>Этап завершён</b>\nМатериал продолжил движение по конвейеру."]
         elif kind == "gate.waiting":
@@ -426,6 +425,8 @@ class Orchestrator:
         elif kind == "job.dead_letter":
             error = html.escape(str(event.get("error", "Неизвестная ошибка"))[:700])
             parts = [f"⚠️ <b>Работа остановлена</b>\nЭтап: {html.escape(str(event.get('stage', '')))}\nПричина: {error}"]
+        elif kind == "visual.blocked":
+            parts = ["⚠️ <b>Готовые изображения не созданы</b>\nВизуальная ветка вернула текстовый отчёт, но не создала ни одного PNG/JPG. Это не считается готовой работой, не отправлено на утверждение и дальше не пойдёт."]
         elif kind == "stage.started":
             stage = event.get("stage")
             if stage in {"text07", "factcheck08", "text07_final"}:
@@ -720,6 +721,18 @@ class Orchestrator:
             self.event(asset, rev, "stage.started", {"stage": stage})
             path, digest = self._adapter(asset, rev, stage)
             content = path.read_text(encoding="utf-8")
+            if stage == "visual09" and self.config.get("commands", {}).get("visual09"):
+                workspace = Path(self.db.execute("SELECT workspace FROM assets WHERE id=?", (asset,)).fetchone()["workspace"])
+                folder = workspace / f"v{rev}"
+                media_files = sorted(
+                    item for item in folder.rglob("*")
+                    if item.is_file() and item.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".mp4"}
+                )
+                if not media_files:
+                    self.db.execute("UPDATE jobs SET status='done',lease_owner=NULL,lease_until=NULL,updated_at=? WHERE id=?", (now(), job["id"]))
+                    self.db.execute("UPDATE assets SET state='visual_files_missing',updated_at=? WHERE id=?", (now(), asset))
+                    self.event(asset, rev, "visual.blocked", {"stage": "visual09", "reason": "no generated media files"})
+                    return {"status": "blocked", "asset_id": asset, "stage": stage, "error": "no generated media files"}
             blocked_handoff = stage in {"text07", "factcheck08", "text07_final"} and re.search(
                 r"(?im)^\s*(?:STATUS:\s*)?BLOCKED\b|HANDOFF REJECTED|Чего не хватает для проведения фактчека", content
             )

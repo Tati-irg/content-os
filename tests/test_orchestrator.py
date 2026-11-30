@@ -88,6 +88,22 @@ class Flow(unittest.TestCase):
         self.assertEqual(status["state"], "internal_handoff_blocked")
         self.assertEqual(status["revision"], 2)
 
+    def test_visual_report_without_media_files_cannot_reach_gate2(self):
+        script = self.root / "visual_report.py"
+        script.write_text(
+            "import json\nprint(json.dumps({'content':'CAROUSEL PRODUCTION: COMPLETE'}))\n"
+        )
+        config = self.root / "config.json"
+        config.write_text(json.dumps({"commands": {"visual09": [sys.executable, str(script)]}}))
+        self.call("submit", "no-media", "fixture")
+        self.call("run-until-blocked")
+        self.call("approve", "no-media", "gate1", "--actor", "human")
+        self.call("run-until-blocked")
+        self.call("approve", "no-media", "gate_text", "--actor", "human")
+        result = self.call("run-until-blocked")
+        self.assertEqual(result["last"]["status"], "blocked")
+        self.assertEqual(self.call("status", "no-media")["state"], "visual_files_missing")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -158,6 +158,21 @@ READINESS TABLE SECRET""")
             self.assertNotIn("HANDOFF SECRET", joined)
 
     @patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "super-secret"}, clear=False)
+    def test_visual_technical_record_is_hidden_from_tata(self):
+        with patch("urllib.request.urlopen", self.urlopen):
+            app = self.app(); app.init()
+            artifact = self.root / "visual.txt"
+            artifact.write_text(
+                "CAROUSEL PRODUCTION: COMPLETE\nAsset ID: secret\nPhoto Face Check: PASS",
+                encoding="utf-8",
+            )
+            app.event("asset", 1, "stage.completed", {"stage": "visual09", "path": str(artifact)})
+            sent = "\n".join(v["text"][0] for m, v in self.calls if m == "sendMessage")
+            self.assertIn("Визуальные файлы готовы", sent)
+            self.assertNotIn("Asset ID", sent)
+            self.assertNotIn("Photo Face Check", sent)
+
+    @patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "super-secret"}, clear=False)
     def test_auth_duplicate_approve_reject_and_status(self):
         with patch("urllib.request.urlopen", self.urlopen):
             app = self.app(); app.init(); app.submit("a", "c", {"brief": "x"}, False)
