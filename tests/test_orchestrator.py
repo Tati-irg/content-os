@@ -6,6 +6,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from coordinator.orchestrator import Orchestrator
 
@@ -150,6 +151,20 @@ class Flow(unittest.TestCase):
         self.assertEqual(status["revision"], 2)
         job = app.db.execute(
             "SELECT status FROM jobs WHERE asset_id='short' AND revision=2 AND stage='text07'"
+        ).fetchone()
+        self.assertEqual(job["status"], "queued")
+
+    def test_telegram_delivery_failure_does_not_stop_workflow(self):
+        app = Orchestrator(self.root)
+        app.init()
+        app.telegram_deliver = lambda *_: (_ for _ in ()).throw(OSError("temporary outage"))
+        with patch.dict("os.environ", {
+            "TELEGRAM_BOT_TOKEN": "test-token",
+            "TELEGRAM_CONTROL_CHAT_ID": "1",
+        }):
+            app.submit("network-safe", "c1", {"topic": "fixture"}, False)
+        job = app.db.execute(
+            "SELECT status FROM jobs WHERE asset_id='network-safe' AND stage='research'"
         ).fetchone()
         self.assertEqual(job["status"], "queued")
 

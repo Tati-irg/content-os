@@ -111,7 +111,13 @@ class Orchestrator:
             subprocess.run(notifier["command"], input=json.dumps(notify), text=True,
                            shell=isinstance(notifier["command"], str), check=False)
         if self.telegram_enabled:
-            self.telegram_deliver(cursor.lastrowid, notify)
+            try:
+                self.telegram_deliver(cursor.lastrowid, notify)
+            except (OSError, ValueError, urllib.error.URLError) as exc:
+                # Telegram delivery is an output channel, not part of content production.
+                # A temporary network failure must never roll back or kill the workflow.
+                print(f"Telegram delivery deferred for event {cursor.lastrowid}: {exc}",
+                      file=sys.stderr, flush=True)
 
     @property
     def telegram_enabled(self):
@@ -763,14 +769,17 @@ class Orchestrator:
         while True:
             try:
                 self.telegram_poll_once()
-                self.run_until_blocked()
                 last_error = None
             except (OSError, ValueError, urllib.error.URLError) as exc:
-                # A temporary Telegram/network failure must not kill the worker.
-                message = f"Coordinator loop error: {exc}"
+                # Reading Telegram and producing content are independent duties.
+                message = f"Telegram polling error: {exc}"
                 if message != last_error:
                     print(message, file=sys.stderr, flush=True)
                     last_error = message
+            try:
+                self.run_until_blocked()
+            except (OSError, ValueError, urllib.error.URLError) as exc:
+                print(f"Workflow loop error: {exc}", file=sys.stderr, flush=True)
             time.sleep(interval)
 
     def resume_blocked_visuals(self):
