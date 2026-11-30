@@ -1,0 +1,107 @@
+"""Turn a visual-role JSON artifact into real carousel and Stories PNG files."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+
+try:
+    from drive_assets import download_image, load_catalog
+except ModuleNotFoundError:  # package import in tests
+    from .drive_assets import download_image, load_catalog
+
+
+ROOT = Path(__file__).resolve().parents[1]
+CATALOG = ROOT / "docs" / "content-os" / "visual" / "drive_photobank.json"
+RENDERER = ROOT / "renderer"
+SAFE_NAME = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+
+
+def parse_visual_payload(content: str) -> dict:
+    text = content.strip()
+    fenced = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, re.DOTALL | re.I)
+    if fenced:
+        text = fenced.group(1)
+    else:
+        start, end = text.find("{"), text.rfind("}")
+        if start < 0 or end <= start:
+            raise ValueError("visual role did not return a JSON production specification")
+        text = text[start:end + 1]
+    payload = json.loads(text)
+    if not isinstance(payload.get("visual_specs"), list) or not payload["visual_specs"]:
+        raise ValueError("visual production specification has no visual_specs")
+    return payload
+
+
+def _safe_name(value: str, label: str) -> str:
+    if not SAFE_NAME.fullmatch(value):
+        raise ValueError(f"unsafe {label}")
+    return value
+
+
+def _photos(payload: dict) -> set[str]:
+    result = set()
+    for item in payload.get("visual_specs", []):
+        for slide in (item.get("spec") or {}).get("slides", []):
+            if slide.get("photo"):
+                result.add(str(slide["photo"]))
+    for item in payload.get("stories", []):
+        if item.get("photo"):
+            result.add(str(item["photo"]))
+    return result
+
+
+def produce_visuals(content: str, revision_folder: Path,
+                    catalog_path: Path = CATALOG) -> list[Path]:
+    payload = parse_visual_payload(content)
+    catalog = load_catalog(catalog_path)
+    output = revision_folder / "visual_files"
+    photos = output / "_photos"
+    photos.mkdir(parents=True, exist_ok=True)
+    for file_id in sorted(_photos(payload)):
+        item = catalog.get(file_id)
+        if item is None:
+            raise ValueError("visual specification used a photo outside the approved catalog")
+        suffix = ".jpg" if item.get("mime_type") == "image/jpeg" else ".png"
+        download_image(file_id, catalog_path, photos / f"{file_id}_source{suffix}")
+
+    made = []
+    env = {**os.environ, "PHOTO_DIR": str(photos), "SKIP_FACE_CHECK": "1"}
+    for item in payload["visual_specs"]:
+        name = _safe_name(str(item.get("name", "")), "visual name")
+        spec = item.get("spec")
+        if not isinstance(spec, dict):
+            raise ValueError("visual spec must be an object")
+        spec["photo_dir"] = str(photos)
+        target = output / name
+        target.mkdir(parents=True, exist_ok=True)
+        spec_path = target / "spec.json"
+        spec_path.write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
+        run = subprocess.run(
+            ["node", str(RENDERER / "render.js"), str(spec_path), str(target)],
+            text=True, capture_output=True, timeout=180, env=env,
+        )
+        if run.returncode:
+            raise ValueError("carousel renderer failed: " + (run.stderr or run.stdout)[-600:])
+        made.extend(sorted(target.glob("slide_*.png")))
+
+    stories = payload.get("stories") or []
+    if stories:
+        for item in stories:
+            item["file"] = _safe_name(str(item.get("file", "")), "story filename") + ".png"
+        story_dir = output / "stories"
+        story_spec = output / "stories.json"
+        story_spec.write_text(json.dumps(stories, ensure_ascii=False, indent=2), encoding="utf-8")
+        run = subprocess.run(
+            ["node", str(RENDERER / "story.js"), str(story_spec), str(story_dir)],
+            text=True, capture_output=True, timeout=180, env=env,
+        )
+        if run.returncode:
+            raise ValueError("Stories renderer failed: " + (run.stderr or run.stdout)[-600:])
+        made.extend(sorted(story_dir.glob("*.png")))
+    if not made:
+        raise ValueError("visual production created no image files")
+    return made
+

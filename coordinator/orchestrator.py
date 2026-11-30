@@ -21,6 +21,8 @@ import urllib.request
 import uuid
 import re
 
+from visual_production import produce_visuals
+
 STAGES = ("research", "gate_research", "plan06", "gate1", "text07", "factcheck08", "text07_final",
           "gate_text", "visual09", "audit", "package", "gate2", "release")
 GATES = {"gate_research", "gate1", "gate_text", "gate2", "release"}
@@ -139,6 +141,32 @@ class Orchestrator:
             raise ValueError(f"Telegram API {method} unavailable: {exc.reason}") from None
         if not result.get("ok"):
             raise ValueError(f"Telegram API {method} rejected the request")
+        return result.get("result")
+
+    def telegram_send_photo(self, path: Path, thread=None, caption=""):
+        token = os.environ.get("TELEGRAM_BOT_TOKEN")
+        if not token:
+            raise ValueError("TELEGRAM_BOT_TOKEN is required")
+        boundary = "ContentOS" + uuid.uuid4().hex
+        fields = {"chat_id": self.telegram_chat_id, "caption": caption[:900]}
+        if thread is not None:
+            fields["message_thread_id"] = str(thread)
+        chunks = []
+        for key, value in fields.items():
+            chunks.append((f"--{boundary}\r\nContent-Disposition: form-data; name=\"{key}\"\r\n\r\n{value}\r\n").encode())
+        chunks.append((f"--{boundary}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"{path.name}\"\r\nContent-Type: image/png\r\n\r\n").encode())
+        chunks.extend([path.read_bytes(), f"\r\n--{boundary}--\r\n".encode()])
+        request = urllib.request.Request(
+            f"https://api.telegram.org/bot{token}/sendPhoto", data=b"".join(chunks),
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                result = json.loads(response.read())
+        except (urllib.error.HTTPError, urllib.error.URLError):
+            raise ValueError("Не удалось отправить изображение в Telegram") from None
+        if not result.get("ok"):
+            raise ValueError("Telegram не принял изображение")
         return result.get("result")
 
     def telegram_topic(self, event):
@@ -413,7 +441,15 @@ class Orchestrator:
                         summary = "Материалы проверены и переданы автору для финальной редакции. Подробный служебный отчёт сохранён под капотом."
                     parts = ["🔬 <b>Короткая сводка проверки науки</b>\n\n" + html.escape(summary[:3300])]
             elif stage == "visual09":
-                parts = ["🎨 <b>Визуальные файлы готовы</b>\nСлужебный отчёт сохранён под капотом. На согласование должны быть отправлены сами изображения, а не техническое описание."]
+                media = [item for item in (
+                    sorted(artifact.parent.rglob("*.png")) + sorted(artifact.parent.rglob("*.jpg"))
+                ) if "_photos" not in item.parts]
+                parts = ["🎨 <b>Визуальные файлы готовы</b>\nНиже отправлены сами изображения. Проверь текст, лицо, кадрирование и порядок слайдов."]
+                for image_path in media:
+                    try:
+                        self.telegram_send_photo(image_path, thread, image_path.name)
+                    except ValueError:
+                        parts.append("⚠️ Не удалось отправить файл: " + html.escape(image_path.name))
             else:
                 parts = ["✅ <b>Этап завершён</b>\nМатериал продолжил движение по конвейеру."]
         elif kind == "gate.waiting":
@@ -739,10 +775,18 @@ class Orchestrator:
             if stage == "visual09" and self.config.get("commands", {}).get("visual09"):
                 workspace = Path(self.db.execute("SELECT workspace FROM assets WHERE id=?", (asset,)).fetchone()["workspace"])
                 folder = workspace / f"v{rev}"
+                try:
+                    produce_visuals(content, folder)
+                except (ValueError, OSError, subprocess.SubprocessError):
+                    # The no-files guard below emits the concise human-facing block.
+                    pass
+                media_root = folder / "visual_files"
                 media_files = sorted(
-                    item for item in folder.rglob("*")
-                    if item.is_file() and item.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".mp4"}
-                )
+                    item for item in media_root.rglob("*")
+                    if item.is_file()
+                    and "_photos" not in item.parts
+                    and item.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".mp4"}
+                ) if media_root.exists() else []
                 if not media_files:
                     self.db.execute("UPDATE jobs SET status='done',lease_owner=NULL,lease_until=NULL,updated_at=? WHERE id=?", (now(), job["id"]))
                     self.db.execute("UPDATE assets SET state='visual_files_missing',updated_at=? WHERE id=?", (now(), asset))

@@ -1,0 +1,7 @@
+.git
+**/__pycache__
+**/*.pyc
+renderer/node_modules
+media
+assets
+intake
