@@ -357,6 +357,38 @@ READINESS TABLE SECRET""")
             "SELECT input_json FROM assets WHERE id='week'"
         ).fetchone()[0])
         self.assertIn("Перепиши тексты всей недели", payload["tata_feedback"][-1]["note"])
+        self.assertEqual(payload["amendment_scope"], "whole_week")
+
+    def test_named_text_amendment_preserves_prior_text_artifacts(self):
+        app = self.app(); app.init()
+        app.submit("targeted", "c", {"brief": "Неделя"}, False)
+        folder = self.root / "assets" / "targeted" / "v1"
+        folder.mkdir(parents=True, exist_ok=True)
+        for stage in ("research", "plan06", "text07", "factcheck08", "text07_final"):
+            path = folder / f"{stage}.json"
+            path.write_text(stage, encoding="utf-8")
+            app.db.execute(
+                """INSERT OR REPLACE INTO artifacts
+                   (asset_id,revision,stage,path,sha256,status,created_at)
+                   VALUES('targeted',1,?,?,?,'current','now')""",
+                (stage, str(path), stage),
+            )
+        app.db.execute("UPDATE assets SET state='waiting_gate2' WHERE id='targeted'")
+
+        app.return_to_text(
+            "targeted",
+            "Материал про отдых записываю как Reels; карусель не готовить, только обложку",
+            auto_approve=True,
+        )
+
+        payload = json.loads(app.db.execute(
+            "SELECT input_json FROM assets WHERE id='targeted'"
+        ).fetchone()[0])
+        self.assertEqual(payload["amendment_scope"], "single_material")
+        stages = {row[0] for row in app.db.execute(
+            "SELECT stage FROM artifacts WHERE asset_id='targeted' AND revision=2 AND status='current'"
+        )}
+        self.assertEqual(stages, {"research", "plan06", "text07", "factcheck08", "text07_final"})
 
     def test_text_approval_with_amendment_is_applied_before_visuals(self):
         app = self.app(); app.init()

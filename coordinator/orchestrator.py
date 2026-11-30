@@ -485,10 +485,23 @@ class Orchestrator:
             raise ValueError("unknown asset")
         rev, new_rev = row["revision"], row["revision"] + 1
         payload = json.loads(row["input_json"])
+        whole_week = bool(re.search(
+            r"(?i)\b(всю|вся|всей|полностью|целиком)\s+(?:утвержд[её]нн\w*\s+)?недел\w*\b|"
+            r"\bвсе\s+(?:семь|7)\s+(?:дней|материал\w*|текст\w*)\b",
+            note,
+        ))
+        amendment_scope = "whole_week" if whole_week else "single_material"
+        instruction = (
+            "Переписать тексты всей утверждённой недели; план и темы не менять."
+            if whole_week else
+            "Изменить только прямо названный Татой материал. Утверждённый план, темы и "
+            "остальные шесть дней перенести из предыдущего финального пакета дословно."
+        )
         payload.setdefault("tata_feedback", []).append({
             "gate": "gate_text", "note": note, "revision": rev, "actor": actor,
-            "instruction": "Переписать тексты всей утверждённой недели; план и темы не менять.",
+            "scope": amendment_scope, "instruction": instruction,
         })
+        payload["amendment_scope"] = amendment_scope
         if auto_approve:
             payload["conditional_text_approval"] = {
                 "note": note, "actor": actor, "source_revision": rev,
@@ -508,7 +521,10 @@ class Orchestrator:
             (new_rev, json.dumps(payload, ensure_ascii=False), now(), asset),
         )
         for item in preserved:
-            if item["stage"] in {"research", "plan06"}:
+            allowed = {"research", "plan06"}
+            if amendment_scope == "single_material":
+                allowed.update({"text07", "factcheck08", "text07_final"})
+            if item["stage"] in allowed:
                 self.db.execute(
                     """INSERT INTO artifacts(asset_id,revision,stage,path,sha256,status,created_at)
                        VALUES(?,?,?,?,?,'current',?)""",
