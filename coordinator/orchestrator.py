@@ -198,9 +198,20 @@ class Orchestrator:
         if not token:
             raise ValueError("TELEGRAM_BOT_TOKEN is required")
         url = f"https://api.telegram.org/bot{token}/{method}"
-        data = urllib.parse.urlencode(values or {}).encode()
+        encoded = urllib.parse.urlencode(values or {})
+        if method == "getUpdates":
+            request = urllib.request.Request(
+                f"{url}?{encoded}" if encoded else url,
+                headers={"User-Agent": "ContentOS/1.0", "Connection": "close"},
+                method="GET",
+            )
+        else:
+            request = urllib.request.Request(
+                url, data=encoded.encode(),
+                headers={"User-Agent": "ContentOS/1.0", "Connection": "close"},
+            )
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=30) as response:
+            with urllib.request.urlopen(request, timeout=30) as response:
                 result = json.loads(response.read())
         except urllib.error.HTTPError as exc:
             # Telegram's description is safe to log; never include the token-bearing URL.
@@ -416,7 +427,8 @@ class Orchestrator:
             except (KeyError, TypeError, ValueError, json.JSONDecodeError):
                 continue
         for row in self.db.execute(
-            "SELECT * FROM telegram_media WHERE kind='video' ORDER BY update_id DESC LIMIT 20"
+            """SELECT * FROM telegram_media
+               WHERE kind IN ('video','document') ORDER BY update_id DESC LIMIT 20"""
         ).fetchall():
             caption = str(row["caption"] or "")
             if row["update_id"] in analyzed_ids or not re.search(
@@ -426,9 +438,10 @@ class Orchestrator:
             ):
                 continue
             path = Path(row["local_path"])
-            if not path.is_file():
+            if not path.is_file() or path.suffix.lower() not in {".mp4", ".mov", ".m4v", ".webm"}:
                 continue
-            analysis, latest = self.analyze_reels_video(path, "video/mp4", caption)
+            mime = "video/quicktime" if path.suffix.lower() == ".mov" else "video/mp4"
+            analysis, latest = self.analyze_reels_video(path, mime, caption)
             self.event(
                 latest["id"] if latest else None,
                 latest["revision"] if latest else None,
@@ -968,14 +981,20 @@ class Orchestrator:
                             media = ("document", document)
                         saved = self.telegram_save_visual_reference(update_id, message, media)
                         caption = str(message.get("caption") or "")
-                        ready_reels = bool(video and re.search(
+                        item = video or document or {}
+                        is_video_file = bool(
+                            video or str(item.get("mime_type") or "").startswith("video/")
+                            or Path(str(item.get("file_name") or "")).suffix.lower()
+                            in {".mp4", ".mov", ".m4v", ".webm"}
+                        )
+                        ready_reels = bool(is_video_file and re.search(
                             r"(?i)\b(готов\w*|записал\w*|публику\w*)\b.*\b(reels|рилс\w*)\b|"
                             r"\b(reels|рилс\w*)\b.*\b(готов\w*|записал\w*|публику\w*)\b",
                             caption,
                         ))
                         if ready_reels:
                             analysis, latest = self.analyze_reels_video(
-                                saved, str(video.get("mime_type") or "video/mp4"), caption
+                                saved, str(item.get("mime_type") or "video/mp4"), caption
                             )
                             self.event(
                                 latest["id"] if latest else None,

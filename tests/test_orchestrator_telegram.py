@@ -34,7 +34,11 @@ class Telegram(unittest.TestCase):
 
     def urlopen(self, request, timeout=0):
         method = request.full_url.rsplit("/", 1)[-1]
-        values = urllib.parse.parse_qs(request.data.decode())
+        if "?" in method:
+            method, query = method.split("?", 1)
+            values = urllib.parse.parse_qs(query)
+        else:
+            values = urllib.parse.parse_qs(request.data.decode()) if request.data else {}
         self.calls.append((method, values))
         if method == "getUpdates": return Response(self.updates)
         if method == "getMe": return Response({"id": 9, "username": "control_bot"})
@@ -425,6 +429,27 @@ READINESS TABLE SECRET""")
         self.assertEqual(len(scripts), 2)
         self.assertIn("Первый ролик", scripts[0])
         self.assertIn("Второй ролик", scripts[1])
+
+    def test_ready_reels_uploaded_as_document_is_recovered(self):
+        app = self.app(); app.init()
+        video = self.root / "ready-reels.mp4"
+        video.write_bytes(b"video")
+        app.db.execute(
+            """INSERT INTO telegram_media
+               (update_id,message_id,media_group_id,kind,telegram_file_id,local_path,caption,created_at)
+               VALUES(101,1,'','document','file',?,'Готовый Reels на сегодня','now')""",
+            (str(video),),
+        )
+        with patch.object(
+            app, "analyze_reels_video",
+            return_value=("ВЕРДИКТ: смысл сохранён", {"id": "asset", "revision": 1}),
+        ) as analyze:
+            self.assertEqual(app.resume_unanalyzed_reels_videos(), 1)
+        self.assertEqual(analyze.call_args.args[0], video)
+        event = app.db.execute(
+            "SELECT payload_json FROM events WHERE type='reels.video_analyzed'"
+        ).fetchone()
+        self.assertEqual(json.loads(event[0])["telegram_update_id"], 101)
 
     def test_text_approval_with_amendment_is_applied_before_visuals(self):
         app = self.app(); app.init()
