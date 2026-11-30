@@ -464,13 +464,21 @@ class Orchestrator:
         if not gate:
             gate = str(waiting[0]["state"]).removeprefix("waiting_")
         approve = bool(re.search(r"\b(утверждаю|одобряю|согласна)\b", value, re.I))
+        has_changes = bool(re.search(
+            r"(?i)\b(правк\w*|поправк\w*|измени\w*|передела\w*|не\s+надо|только\s+обложк\w*|"
+            r"вместо|замени\w*|убери\w*)\b", value
+        ))
         if gate == "release" and approve:
             raise ValueError("Выпуск подтверждается только точной текстовой командой")
+        if gate == "gate_text" and approve and has_changes:
+            return self.return_to_text(
+                waiting[0]["id"], value, f"{source}:{user_id}", auto_approve=True
+            ), "conditional_approve"
         response = self.decide(waiting[0]["id"], gate, "approved" if approve else "rejected",
                                f"{source}:{user_id}", value)
         return response, "approve" if approve else "feedback"
 
-    def return_to_text(self, asset, note, actor="telegram"):
+    def return_to_text(self, asset, note, actor="telegram", auto_approve=False, decision_id=None):
         """Rewind an approved-plan material from visuals to writing without repeating research."""
         row = self.db.execute("SELECT * FROM assets WHERE id=?", (asset,)).fetchone()
         if not row:
@@ -481,6 +489,11 @@ class Orchestrator:
             "gate": "gate_text", "note": note, "revision": rev, "actor": actor,
             "instruction": "Переписать тексты всей утверждённой недели; план и темы не менять.",
         })
+        if auto_approve:
+            payload["conditional_text_approval"] = {
+                "note": note, "actor": actor, "source_revision": rev,
+                "decision_id": decision_id,
+            }
         preserved = self.db.execute(
             "SELECT stage,path,sha256 FROM artifacts WHERE asset_id=? AND revision=? AND status='current'",
             (asset, rev),
@@ -613,6 +626,8 @@ class Orchestrator:
                     # The first draft is an internal input for science, not a Tata approval surface.
                     parts = []
             elif stage == "text07_final":
+                if event.get("conditional_approved"):
+                    return
                 if re.search(r"(?im)^\s*(?:STATUS:\s*)?BLOCKED\b|HANDOFF REJECTED", content):
                     parts = ["🔄 <b>Финальная редакция возвращена внутрь системы</b>\nЭто не текст для чтения. Тате ничего делать не нужно."]
                 else:
@@ -864,6 +879,9 @@ class Orchestrator:
                             reply_text = "✅ Правки приняты. Запущена новая редакция."
                         elif routed == "return_to_text":
                             reply_text = "✅ Материал возвращён к текстам. План сохранён; старый визуал отменён."
+                        elif routed == "conditional_approve":
+                            reply_text = ("✅ Утверждение с поправкой принято. Сначала внесу указанное изменение "
+                                          "и проведу внутреннюю проверку, затем автоматически продолжу визуалы.")
                     except ValueError as exc:
                         status, reason = "rejected", str(exc)
                         reply_text = f"⚠️ Сообщение не применено: {exc}"
@@ -912,6 +930,7 @@ class Orchestrator:
         self.resume_blocked_visuals()
         self.resume_technical_plans()
         self.deduplicate_waiting_weekly_plans()
+        self.resume_conditional_text_approvals()
         self.reconcile_orphaned_workflows()
         self.log_workflow_snapshot()
         last_error = None
@@ -1053,6 +1072,44 @@ class Orchestrator:
         if removed:
             print(f"Superseded {removed} duplicate weekly plan(s); active={keep}", flush=True)
         return removed
+
+    def resume_conditional_text_approvals(self):
+        """Apply amendments that were historically mistaken for plain approval."""
+        states = ("gate_text_approved", "visual09_done", "waiting_gate2",
+                  "repairing_visual", "visual_files_missing")
+        placeholders = ",".join("?" for _ in states)
+        assets = self.db.execute(
+            f"SELECT * FROM assets WHERE state IN ({placeholders}) ORDER BY updated_at DESC",
+            states,
+        ).fetchall()
+        resumed = 0
+        for asset in assets:
+            decision = self.db.execute(
+                """SELECT * FROM decisions WHERE asset_id=? AND gate='gate_text'
+                   AND decision='approved' ORDER BY id DESC LIMIT 1""",
+                (asset["id"],),
+            ).fetchone()
+            if not decision:
+                continue
+            payload = json.loads(asset["input_json"])
+            processed = payload.get("conditional_text_approval_applied") or {}
+            if (processed.get("decision_id") == decision["id"]
+                    or processed.get("note") == decision["note"]):
+                continue
+            note = str(decision["note"])
+            if not re.search(
+                r"(?i)\b(правк\w*|поправк\w*|измени\w*|передела\w*|не\s+надо|"
+                r"только\s+обложк\w*|вместо|замени\w*|убери\w*)\b", note
+            ):
+                continue
+            self.return_to_text(
+                asset["id"], note, "system:conditional-approval-migration",
+                auto_approve=True, decision_id=decision["id"],
+            )
+            resumed += 1
+        if resumed:
+            print(f"Returned {resumed} conditional text approval(s) for amendment", flush=True)
+        return resumed
 
     def resume_technical_plans(self):
         """Remove an unreadable plan from Gate 1 and repair it under the hood."""
@@ -1447,6 +1504,7 @@ class Orchestrator:
                 next_stage = "plan06"
             internal_repair = False
             direct_text = False
+            conditional_approved = False
             if stage == "plan06":
                 current = self.db.execute("SELECT input_json FROM assets WHERE id=?", (asset,)).fetchone()
                 current_payload = json.loads(current["input_json"])
@@ -1457,9 +1515,17 @@ class Orchestrator:
             if next_stage == "factcheck08" and not row["factcheck_required"]:
                 self.event(asset, rev, "stage.skipped", {"stage": "factcheck08", "reason": "not required"})
                 next_stage = "text07_final"
+            if stage == "text07_final" and payload.get("conditional_text_approval"):
+                conditional_approved = True
+                payload["conditional_text_approval_applied"] = payload.pop("conditional_text_approval")
+                self.db.execute(
+                    "UPDATE assets SET input_json=?,updated_at=? WHERE id=?",
+                    (json.dumps(payload, ensure_ascii=False), now(), asset),
+                )
+                next_stage = "visual09"
             self.enqueue(asset, rev, next_stage)
             self.db.execute("UPDATE assets SET state=?,updated_at=? WHERE id=?", (f"{stage}_done", now(), asset))
-            self.event(asset, rev, "stage.completed", {"stage": stage, "label": LABELS.get(stage, "[SYSTEM]"), "path": str(path), "sha256": digest, "internal_repair": internal_repair, "direct_text": direct_text, "requires_plan_confirmation": bool(payload.get("research_plan_confirmation_required"))})
+            self.event(asset, rev, "stage.completed", {"stage": stage, "label": LABELS.get(stage, "[SYSTEM]"), "path": str(path), "sha256": digest, "internal_repair": internal_repair, "direct_text": direct_text, "conditional_approved": conditional_approved, "requires_plan_confirmation": bool(payload.get("research_plan_confirmation_required"))})
             return {"status": "done", "asset_id": asset, "stage": stage, "sha256": digest}
         except Exception as exc:
             error = str(exc)

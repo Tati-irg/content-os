@@ -358,5 +358,24 @@ READINESS TABLE SECRET""")
         ).fetchone()[0])
         self.assertIn("Перепиши тексты всей недели", payload["tata_feedback"][-1]["note"])
 
+    def test_text_approval_with_amendment_is_applied_before_visuals(self):
+        app = self.app(); app.init()
+        app.submit("conditional", "c1", {"topic": "fixture"}, False)
+        app.run_until_blocked()
+        app.decide("conditional", "gate1", "approved", "human", "утверждаю")
+        app.run_until_blocked()
+        response, routed = app.telegram_apply_topic_text(
+            "text07", "Правка: карусель не готовить, только обложку. План утверждаю",
+            "42", 999, 999,
+        )
+        self.assertEqual(routed, "conditional_approve")
+        self.assertEqual(response["state"], "revising_text")
+        payload = json.loads(app.db.execute(
+            "SELECT input_json FROM assets WHERE id='conditional'"
+        ).fetchone()["input_json"])
+        self.assertIn("только обложку", payload["conditional_text_approval"]["note"])
+        app.run_until_blocked()
+        self.assertEqual(app.status("conditional")["state"], "waiting_gate2")
+
 
 if __name__ == "__main__": unittest.main()
