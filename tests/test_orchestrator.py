@@ -136,6 +136,23 @@ class Flow(unittest.TestCase):
         self.assertEqual(job["status"], "queued")
         self.assertLess(job["attempts"], job["max_attempts"])
 
+    def test_startup_returns_short_blocked_carousel_to_writer(self):
+        app = Orchestrator(self.root)
+        app.init()
+        app.submit("short", "c1", {"topic": "fixture", "visual_autoresume_version": 13}, False)
+        app.db.execute("UPDATE assets SET state='visual_files_missing' WHERE id='short'")
+        app.event("short", 1, "visual.blocked", {
+            "reason": "carousel day-5 must contain 7-10 meaningful slides; got 5"
+        })
+        self.assertEqual(app.resume_blocked_visuals(), 1)
+        status = app.status("short")
+        self.assertEqual(status["state"], "revising_text")
+        self.assertEqual(status["revision"], 2)
+        job = app.db.execute(
+            "SELECT status FROM jobs WHERE asset_id='short' AND revision=2 AND stage='text07'"
+        ).fetchone()
+        self.assertEqual(job["status"], "queued")
+
 
 if __name__ == "__main__":
     unittest.main()

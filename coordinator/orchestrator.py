@@ -783,10 +783,30 @@ class Orchestrator:
         resumed = 0
         for row in rows:
             payload = json.loads(row["input_json"])
-            if int(payload.get("visual_autoresume_version", 0)) >= 13:
+            blocked = self.db.execute(
+                """SELECT payload_json FROM events
+                   WHERE asset_id=? AND type='visual.blocked'
+                   ORDER BY id DESC LIMIT 1""",
+                (row["id"],),
+            ).fetchone()
+            blocked_reason = ""
+            if blocked:
+                blocked_reason = str(json.loads(blocked["payload_json"]).get("reason", ""))
+            if re.search(r"must contain 7(?:–|-)10 meaningful slides; got [0-6]", blocked_reason):
+                self.return_to_text(
+                    row["id"],
+                    "В одном или нескольких днях меньше семи смысловых слайдов. "
+                    "Раскрой каждый такой день до 7–10 слайдов уместным примером, "
+                    "динамикой, практической пользой, различением или выводом — без воды. "
+                    f"Точная проверка: {blocked_reason[-900:]}",
+                    "system:startup-recovery",
+                )
+                resumed += 1
+                continue
+            if int(payload.get("visual_autoresume_version", 0)) >= 14:
                 continue
             asset, old_rev, new_rev = row["id"], row["revision"], row["revision"] + 1
-            payload["visual_autoresume_version"] = 13
+            payload["visual_autoresume_version"] = 14
             payload.pop("internal_visual_repair", None)
             payload.setdefault("system_notes", []).append(
                 "Повтори полный визуальный пакет сразу для всех семи дней. Для каждого дня обязательны основной визуал по формату плана и Stories. Перенеси подготовленные автором слайды строго один к одному: не объединяй, не сокращай и не придумывай смысл."
