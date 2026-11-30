@@ -29,7 +29,17 @@ for i, s in enumerate(slides, 1):
     ok = [f for f in faces(img) if f[0] > m and f[1] > m and f[0] + f[2] < w - m and f[1] + f[3] < h - m]
     if not ok:
         print(f'slide {i:02d} {s["photo"]}: NO FACE')
-        if s.get('layout') != 'cover':
+        if s.get('layout') == 'cover':
+            if float(s.get('zoom') or 1.6) > 1.05:
+                print('AUTOFIX ' + json.dumps({
+                    'slide': i, 'action': 'adjust_cover_crop',
+                    'zoom': 1.0, 'focus': [50, 20],
+                }, separators=(',', ':')))
+            else:
+                print('AUTOFIX ' + json.dumps({
+                    'slide': i, 'action': 'replace_cover_photo',
+                }, separators=(',', ':')))
+        else:
             print('AUTOFIX ' + json.dumps({'slide': i, 'action': 'remove_internal_photo'}, separators=(',', ':')))
         bad.append(i)
         continue

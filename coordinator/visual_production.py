@@ -20,6 +20,7 @@ RENDERER = ROOT / "renderer"
 SAFE_NAME = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 KNOWN_ICONS = {"moon", "heart", "bolt", "user", "users", "msg", "clock", "layers",
                "alert", "target", "home", "brain", "check", "shield", "eye", "book"}
+VERIFIED_FACE_PHOTO = "1_k8VAjP_of1MKgzytj5PE19aZkkYC_wv"
 
 
 def parse_visual_payload(content: str) -> dict:
@@ -82,6 +83,14 @@ def apply_face_autofix(spec: dict, diagnostic: str) -> bool:
                 slide["title_size"] = value
         elif hint.get("action") == "remove_internal_photo" and slide.get("layout") != "cover":
             changed = bool(slide.pop("photo", None)) or changed
+        elif hint.get("action") == "adjust_cover_crop" and slide.get("layout") == "cover":
+            zoom, focus = float(hint.get("zoom", 1.0)), list(hint.get("focus") or [50, 20])
+            changed = slide.get("zoom") != zoom or slide.get("focus") != focus or changed
+            slide["zoom"], slide["focus"] = zoom, focus
+        elif hint.get("action") == "replace_cover_photo" and slide.get("layout") == "cover":
+            changed = slide.get("photo") != VERIFIED_FACE_PHOTO or changed
+            slide["photo"] = VERIFIED_FACE_PHOTO
+            slide["zoom"], slide["focus"] = 1.0, [50, 20]
     return changed
 
 
@@ -102,7 +111,11 @@ def _produce_visuals(content: str, revision_folder: Path,
     output = revision_folder / "visual_files"
     photos = output / "_photos"
     photos.mkdir(parents=True, exist_ok=True)
-    for file_id in sorted(_photos(payload)):
+    requested_photos = _photos(payload)
+    if VERIFIED_FACE_PHOTO in catalog and any(slide.get("layout") == "cover" and slide.get("photo")
+           for item in payload.get("visual_specs", []) for slide in (item.get("spec") or {}).get("slides", [])):
+        requested_photos.add(VERIFIED_FACE_PHOTO)
+    for file_id in sorted(requested_photos):
         item = catalog.get(file_id)
         if item is None:
             raise ValueError("visual specification used a photo outside the approved catalog")
@@ -122,7 +135,7 @@ def _produce_visuals(content: str, revision_folder: Path,
         target.mkdir(parents=True, exist_ok=True)
         spec_path = target / "spec.json"
         spec_path.write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
-        for _attempt in range(3):
+        for _attempt in range(5):
             run = subprocess.run(
                 ["node", str(RENDERER / "render.js"), str(spec_path), str(target)],
                 text=True, capture_output=True, timeout=180, env=env,

@@ -52,6 +52,15 @@ class VisualProductionTest(unittest.TestCase):
         self.assertEqual(spec["slides"][0]["items"][0], {"title": "Первый", "icon": "check"})
         self.assertEqual(spec["slides"][0]["items"][1]["icon"], "check")
 
+    def test_face_autofix_adjusts_crop_then_replaces_cover_photo(self):
+        spec = {"slides": [{"layout": "cover", "photo": "bad", "title": "x"}]}
+        crop = 'AUTOFIX {"slide":1,"action":"adjust_cover_crop","zoom":1.0,"focus":[50,20]}'
+        self.assertTrue(apply_face_autofix(spec, crop))
+        self.assertEqual(spec["slides"][0]["zoom"], 1.0)
+        replace = 'AUTOFIX {"slide":1,"action":"replace_cover_photo"}'
+        self.assertTrue(apply_face_autofix(spec, replace))
+        self.assertEqual(spec["slides"][0]["photo"], "1_k8VAjP_of1MKgzytj5PE19aZkkYC_wv")
+
 
 if __name__ == "__main__":
     unittest.main()
