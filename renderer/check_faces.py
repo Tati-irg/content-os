@@ -44,8 +44,14 @@ for i, s in enumerate(slides, 1):
         bad.append(i)
         continue
     x, y, fw, fh = max(ok, key=lambda f: f[2] * f[3])
-    pad = max(12, int(min(fw, fh) * .08))
-    face = (x - pad, y - pad, x + fw + pad, y + fh + pad)
+    # YuNet's rectangle may include hair and background around a close portrait.
+    # Protect the actual facial-feature area, not the whole head: text may sit on
+    # hair or above the head, but never over eyes, nose, mouth, or central face.
+    inset_x = max(2, int(fw * .04))
+    inset_top = max(2, int(fh * .05))
+    inset_bottom = max(2, int(fh * .03))
+    face = (x + inset_x, y + inset_top,
+            x + fw - inset_x, y + fh - inset_bottom)
     boxes = report[i - 1].get('text_boxes', []) if i <= len(report) else []
     overlaps = []
     for box in boxes:
