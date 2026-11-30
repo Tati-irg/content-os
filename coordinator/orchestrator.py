@@ -807,6 +807,8 @@ class Orchestrator:
             print(f"Reading topic setup error: {exc}", file=sys.stderr, flush=True)
         self.recover_interrupted_jobs()
         self.resume_blocked_visuals()
+        self.reconcile_orphaned_workflows()
+        self.log_workflow_snapshot()
         last_error = None
         print("Content OS coordinator started; Telegram polling is active", flush=True)
         while True:
@@ -859,10 +861,10 @@ class Orchestrator:
                 )
                 resumed += 1
                 continue
-            if int(payload.get("visual_autoresume_version", 0)) >= 14:
+            if int(payload.get("visual_autoresume_version", 0)) >= 15:
                 continue
             asset, old_rev, new_rev = row["id"], row["revision"], row["revision"] + 1
-            payload["visual_autoresume_version"] = 14
+            payload["visual_autoresume_version"] = 15
             payload.pop("internal_visual_repair", None)
             payload.setdefault("system_notes", []).append(
                 "Повтори полный визуальный пакет сразу для всех семи дней. Для каждого дня обязательны основной визуал по формату плана и Stories. Перенеси подготовленные автором слайды строго один к одному: не объединяй, не сокращай и не придумывай смысл."
@@ -890,6 +892,65 @@ class Orchestrator:
             self.enqueue(asset, new_rev, "visual09")
             resumed += 1
         return resumed
+
+    def reconcile_orphaned_workflows(self):
+        """Restore the next job when asset state and durable queue drift apart."""
+        recovered = 0
+        for asset in self.db.execute("SELECT * FROM assets ORDER BY updated_at").fetchall():
+            active = self.db.execute(
+                """SELECT 1 FROM jobs WHERE asset_id=? AND revision=?
+                   AND status IN ('queued','running','waiting') LIMIT 1""",
+                (asset["id"], asset["revision"]),
+            ).fetchone()
+            if active:
+                continue
+            state = str(asset["state"])
+            stage = None
+            if state.endswith("_done"):
+                completed = state[:-5]
+                if completed in STAGES and STAGES.index(completed) + 1 < len(STAGES):
+                    stage = STAGES[STAGES.index(completed) + 1]
+                    if stage == "factcheck08" and not asset["factcheck_required"]:
+                        stage = "text07_final"
+            elif state in {"retrying", "dead_letter"}:
+                payload = json.loads(asset["input_json"])
+                if int(payload.get("orphan_recovery_version", 0)) >= 1:
+                    continue
+                latest = self.db.execute(
+                    "SELECT * FROM jobs WHERE asset_id=? AND revision=? ORDER BY id DESC LIMIT 1",
+                    (asset["id"], asset["revision"]),
+                ).fetchone()
+                if latest:
+                    stage = latest["stage"]
+                    payload["orphan_recovery_version"] = 1
+                    self.db.execute(
+                        "UPDATE assets SET input_json=?,state='retrying',updated_at=? WHERE id=?",
+                        (json.dumps(payload, ensure_ascii=False), now(), asset["id"]),
+                    )
+                    self.db.execute(
+                        """UPDATE jobs SET status='queued',attempts=0,available_at=?,last_error=NULL,
+                           lease_owner=NULL,lease_until=NULL,updated_at=? WHERE id=?""",
+                        (now(), now(), latest["id"]),
+                    )
+                    recovered += 1
+                    continue
+            if stage:
+                self.enqueue(asset["id"], asset["revision"], stage)
+                recovered += 1
+        if recovered:
+            print(f"Reconciled {recovered} orphaned workflow(s)", flush=True)
+        return recovered
+
+    def log_workflow_snapshot(self):
+        """Expose safe workflow state in Railway logs for nontechnical diagnosis."""
+        rows = self.db.execute("SELECT id,revision,state FROM assets ORDER BY updated_at DESC LIMIT 5").fetchall()
+        for asset in rows:
+            jobs = self.db.execute(
+                """SELECT stage,status FROM jobs WHERE asset_id=? AND revision=? ORDER BY id""",
+                (asset["id"], asset["revision"]),
+            ).fetchall()
+            queue = ", ".join(f"{job['stage']}={job['status']}" for job in jobs) or "no jobs"
+            print(f"Workflow {asset['id']} v{asset['revision']}: state={asset['state']}; {queue}", flush=True)
 
     def recover_interrupted_jobs(self):
         """Restore work abandoned by a container restart or an interrupted deploy."""

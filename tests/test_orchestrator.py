@@ -168,6 +168,30 @@ class Flow(unittest.TestCase):
         ).fetchone()
         self.assertEqual(job["status"], "queued")
 
+    def test_orphaned_completed_stage_gets_its_next_job(self):
+        app = Orchestrator(self.root)
+        app.init()
+        app.submit("orphan", "c1", {"topic": "fixture"}, False)
+        app.db.execute("UPDATE jobs SET status='stale' WHERE asset_id='orphan'")
+        app.db.execute("UPDATE assets SET state='plan06_done' WHERE id='orphan'")
+        self.assertEqual(app.reconcile_orphaned_workflows(), 1)
+        job = app.db.execute(
+            "SELECT status FROM jobs WHERE asset_id='orphan' AND stage='gate1'"
+        ).fetchone()
+        self.assertEqual(job["status"], "queued")
+
+    def test_dead_letter_is_recovered_once(self):
+        app = Orchestrator(self.root)
+        app.init()
+        app.submit("dead", "c1", {"topic": "fixture"}, False)
+        app.db.execute(
+            "UPDATE jobs SET status='dead',attempts=max_attempts WHERE asset_id='dead'"
+        )
+        app.db.execute("UPDATE assets SET state='dead_letter' WHERE id='dead'")
+        self.assertEqual(app.reconcile_orphaned_workflows(), 1)
+        job = app.db.execute("SELECT status,attempts FROM jobs WHERE asset_id='dead'").fetchone()
+        self.assertEqual((job["status"], job["attempts"]), ("queued", 0))
+
 
 if __name__ == "__main__":
     unittest.main()
