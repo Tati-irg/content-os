@@ -1001,7 +1001,7 @@ class Orchestrator:
         """Move legacy Gemini 402 dead letters into a quiet periodic retry queue."""
         rows = self.db.execute(
             """SELECT j.*,a.state AS asset_state FROM jobs j JOIN assets a ON a.id=j.asset_id
-               WHERE j.status='dead' AND
+               WHERE j.status='dead' AND j.revision=a.revision AND
                (j.last_error LIKE '%HTTP 402%' OR j.last_error LIKE '%prepayment credits%')"""
         ).fetchall()
         for job in rows:
