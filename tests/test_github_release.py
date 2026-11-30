@@ -9,7 +9,7 @@ from coordinator.github_release import queue_autopost
 
 
 class GithubRelease(unittest.TestCase):
-    def test_default_repository_matches_token_owner(self):
+    def test_default_repository_matches_publisher_repository(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
             video = root / "reel.mp4"; video.write_bytes(b"video")
@@ -22,7 +22,7 @@ class GithubRelease(unittest.TestCase):
             with patch.dict(os.environ, {}, clear=True), \
                  patch("coordinator.github_release._call", side_effect=replies) as call:
                 queue_autopost("slot", video, cover, "caption", "gate", token="secret")
-            self.assertIn("/repos/redkova13-ai/content-os/", call.call_args_list[0].args[1])
+            self.assertIn("/repos/Tati-irg/content-os/", call.call_args_list[0].args[1])
 
     def test_commits_atomic_bundle_then_dispatches(self):
         with TemporaryDirectory() as temp:
