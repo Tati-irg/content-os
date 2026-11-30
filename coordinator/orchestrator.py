@@ -752,10 +752,10 @@ class Orchestrator:
         resumed = 0
         for row in rows:
             payload = json.loads(row["input_json"])
-            if int(payload.get("visual_autoresume_version", 0)) >= 11:
+            if int(payload.get("visual_autoresume_version", 0)) >= 12:
                 continue
             asset, old_rev, new_rev = row["id"], row["revision"], row["revision"] + 1
-            payload["visual_autoresume_version"] = 11
+            payload["visual_autoresume_version"] = 12
             payload.pop("internal_visual_repair", None)
             payload.setdefault("system_notes", []).append(
                 "Повтори полный визуальный пакет сразу для всех семи дней. Для каждого дня обязательны основной визуал по формату плана и Stories. Перенеси подготовленные автором слайды строго один к одному: не объединяй, не сокращай и не придумывай смысл."
@@ -909,7 +909,7 @@ class Orchestrator:
                         r"must contain 7–10 meaningful slides; got [0-6]", visual_error
                     ))
                     incomplete_week = "incomplete weekly visual package" in visual_error
-                    repair_limit = 3 if structural_slide_error or incomplete_week else 1
+                    repair_limit = 1 if structural_slide_error else (3 if incomplete_week else 1)
                     if repair_attempt < repair_limit:
                         new_rev = rev + 1
                         payload["internal_visual_repair"] = {
@@ -940,6 +940,17 @@ class Orchestrator:
                         self.enqueue(asset, new_rev, "visual09")
                         self.event(asset, new_rev, "visual.repairing", {"reason": "quality check"})
                         return {"status": "repairing", "asset_id": asset, "stage": "visual09"}
+                    if structural_slide_error:
+                        note = (
+                            "Визуальная проверка обнаружила карусель короче 7 слайдов. "
+                            "Верни материал автору: сохрани тему и основные мысли, но раскрой "
+                            "указанный в ошибке день до 7–10 смысловых слайдов через уместный "
+                            "пример, динамику, практическую пользу, различение или вывод. "
+                            "Не добавляй воду и не поручай визуальной ветке придумывать содержание. "
+                            f"Точная ошибка: {visual_error[-700:]}"
+                        )
+                        self.return_to_text(asset, note, "system:visual-quality")
+                        return {"status": "repairing", "asset_id": asset, "stage": "text07"}
                     self.db.execute("UPDATE assets SET state='visual_files_missing',updated_at=? WHERE id=?", (now(), asset))
                     print(f"Visual production blocked for {asset}: {visual_error[-3000:]}", file=sys.stderr, flush=True)
                     self.event(asset, rev, "visual.blocked", {"stage": "visual09", "reason": visual_error or "no generated media files"})
