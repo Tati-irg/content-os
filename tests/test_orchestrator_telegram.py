@@ -390,6 +390,42 @@ READINESS TABLE SECRET""")
         )}
         self.assertEqual(stages, {"research", "plan06", "text07", "factcheck08", "text07_final"})
 
+    def test_text_approval_emits_separate_reels_recording_packet(self):
+        app = self.app(); app.init()
+        app.submit("scripts", "c", {"brief": "Неделя"}, False)
+        folder = self.root / "assets" / "scripts" / "v1"
+        folder.mkdir(parents=True, exist_ok=True)
+        artifact = folder / "text07_final.json"
+        artifact.write_text("""ФИНАЛЬНЫЙ ПАКЕТ ДЛЯ ТАТЫ
+ДЕНЬ 1
+ФОРМАТ: Reels
+СЦЕНАРИЙ: Первый ролик.
+ДЕНЬ 2
+ФОРМАТ: карусель
+СЛАЙД 1: Не отправлять как сценарий.
+ДЕНЬ 3
+ФОРМАТ: Reels
+СЦЕНАРИЙ: Второй ролик.
+""", encoding="utf-8")
+        app.db.execute(
+            """INSERT INTO artifacts(asset_id,revision,stage,path,sha256,status,created_at)
+               VALUES('scripts',1,'text07_final',?,'x','current','now')""",
+            (str(artifact),),
+        )
+        app.db.execute("UPDATE jobs SET status='stale' WHERE asset_id='scripts'")
+        app.enqueue("scripts", 1, "gate_text")
+        app.db.execute("UPDATE jobs SET status='waiting' WHERE asset_id='scripts' AND stage='gate_text'")
+
+        app.decide("scripts", "gate_text", "approved", "human", "утверждаю")
+
+        event = app.db.execute(
+            "SELECT payload_json FROM events WHERE asset_id='scripts' AND type='reels.recording_packet'"
+        ).fetchone()
+        scripts = json.loads(event[0])["scripts"]
+        self.assertEqual(len(scripts), 2)
+        self.assertIn("Первый ролик", scripts[0])
+        self.assertIn("Второй ролик", scripts[1])
+
     def test_text_approval_with_amendment_is_applied_before_visuals(self):
         app = self.app(); app.init()
         app.submit("conditional", "c1", {"topic": "fixture"}, False)

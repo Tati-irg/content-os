@@ -322,6 +322,123 @@ class Orchestrator:
             raise ValueError("Не удалось распознать речь в голосовом")
         return transcript
 
+    @staticmethod
+    def reels_blocks(content):
+        """Return only approved day blocks that contain a Reels assignment."""
+        human = content.split("ТЕХНИЧЕСКОЕ ПРИЛОЖЕНИЕ", 1)[0]
+        blocks = [item.strip() for item in re.split(
+            r"(?=^\s*(?:#{1,4}\s*)?ДЕНЬ\s*\d+\b)",
+            human, flags=re.MULTILINE | re.IGNORECASE,
+        ) if item.strip()]
+        return [item for item in blocks if re.search(r"(?i)\bReels\b|\bрилс\w*\b", item)]
+
+    def current_reels_scripts(self, asset, revision):
+        for stage in ("text07_final", "text07"):
+            row = self.db.execute(
+                """SELECT path FROM artifacts WHERE asset_id=? AND revision=?
+                   AND stage=? AND status='current' ORDER BY id DESC LIMIT 1""",
+                (asset, revision, stage),
+            ).fetchone()
+            if row and Path(row["path"]).is_file():
+                blocks = self.reels_blocks(Path(row["path"]).read_text(encoding="utf-8"))
+                if blocks:
+                    return blocks
+        return []
+
+    def emit_reels_recording_packet(self, asset, revision):
+        scripts = self.current_reels_scripts(asset, revision)
+        if scripts:
+            self.event(asset, revision, "reels.recording_packet", {
+                "stage": "text07", "scripts": scripts,
+            })
+        return len(scripts)
+
+    def analyze_reels_video(self, path, mime, caption=""):
+        """Transcribe a ready Reels video and compare it with the current approved script."""
+        data = Path(path).read_bytes()
+        if len(data) > 20 * 1024 * 1024:
+            raise ValueError("Видео больше 20 МБ; пришли сжатую копию для проверки речи")
+        latest = self.db.execute(
+            """SELECT a.id,a.revision FROM assets a
+               JOIN artifacts r ON r.asset_id=a.id AND r.revision=a.revision
+                 AND r.stage='text07_final' AND r.status='current'
+               WHERE a.state!='superseded_weekly_plan'
+               ORDER BY a.updated_at DESC LIMIT 1"""
+        ).fetchone()
+        scripts = self.current_reels_scripts(latest["id"], latest["revision"]) if latest else []
+        key = os.environ.get("GEMINI_API_KEY", "").strip()
+        if not key:
+            raise ValueError("Не подключена проверка речи Reels")
+        model = os.environ.get("GEMINI_MODEL_CHEAP", "gemini-3.1-flash-lite")
+        endpoint = os.environ.get(
+            "GEMINI_API_BASE", "https://generativelanguage.googleapis.com/v1beta"
+        ).rstrip("/")
+        api_url = f"{endpoint}/models/{urllib.parse.quote(model, safe='')}:generateContent?key={urllib.parse.quote(key)}"
+        prompt = (
+            "Точно расшифруй русскую речь Таты из готового Reels. Затем сравни её с "
+            "утверждённым сценарием ниже. Обычные изменения своими словами допустимы. "
+            "Отдельно отметь только изменение смысла, новый проверяемый факт, медицинское/"
+            "психологическое обещание или этический риск. Ответ дай кратко: РАСШИФРОВКА; "
+            "ЧТО СКАЗАНО СВОИМИ СЛОВАМИ; ИЗМЕНЕНИЯ СМЫСЛА; ВЕРДИКТ.\n\n"
+            f"Подпись видео: {caption}\n\nУтверждённые Reels:\n" + "\n\n".join(scripts)
+        )
+        body = {"contents": [{"parts": [
+            {"text": prompt},
+            {"inline_data": {"mime_type": mime or "video/mp4",
+                             "data": base64.b64encode(data).decode("ascii")}},
+        ]}]}
+        request = urllib.request.Request(
+            api_url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=240) as response:
+                result = json.loads(response.read())
+        except urllib.error.HTTPError as exc:
+            raise ValueError(f"Не удалось проверить Reels: Google HTTP {exc.code}") from None
+        parts = (((result.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+        analysis = "\n".join(item.get("text", "") for item in parts if item.get("text")).strip()
+        if not analysis:
+            raise ValueError("Проверка Reels не вернула расшифровку")
+        if latest:
+            self.record_ai_usage(latest["id"], latest["revision"], "reels_actual_speech",
+                                 model, result.get("usageMetadata") or {})
+        return analysis, latest
+
+    def resume_unanalyzed_reels_videos(self):
+        """Analyze ready Reels that arrived before media classification was added."""
+        analyzed_ids = set()
+        for event in self.db.execute(
+            "SELECT payload_json FROM events WHERE type='reels.video_analyzed'"
+        ).fetchall():
+            try:
+                analyzed_ids.add(int(json.loads(event["payload_json"])["telegram_update_id"]))
+            except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+                continue
+        for row in self.db.execute(
+            "SELECT * FROM telegram_media WHERE kind='video' ORDER BY update_id DESC LIMIT 20"
+        ).fetchall():
+            caption = str(row["caption"] or "")
+            if row["update_id"] in analyzed_ids or not re.search(
+                r"(?i)\b(готов\w*|записал\w*|публику\w*)\b.*\b(reels|рилс\w*)\b|"
+                r"\b(reels|рилс\w*)\b.*\b(готов\w*|записал\w*|публику\w*)\b",
+                caption,
+            ):
+                continue
+            path = Path(row["local_path"])
+            if not path.is_file():
+                continue
+            analysis, latest = self.analyze_reels_video(path, "video/mp4", caption)
+            self.event(
+                latest["id"] if latest else None,
+                latest["revision"] if latest else None,
+                "reels.video_analyzed",
+                {"stage": "visual09", "analysis": analysis,
+                 "telegram_update_id": row["update_id"]},
+            )
+            return 1
+        return 0
+
     def telegram_download(self, file_id, max_bytes=50 * 1024 * 1024):
         file_info = self.telegram_call("getFile", {"file_id": file_id})
         file_path = file_info.get("file_path")
@@ -595,7 +712,19 @@ class Orchestrator:
         if kind in hidden:
             return
         parts = []
-        if kind == "stage.completed":
+        if kind == "reels.recording_packet":
+            parts = [
+                "🎬 <b>Reels для записи</b>\nНеделя утверждена. Ниже отдельно собраны только тексты видео, которые нужно записать."
+            ]
+            for script in event.get("scripts") or []:
+                for offset in range(0, len(script), 3300):
+                    parts.append(html.escape(script[offset:offset + 3300]))
+        elif kind == "reels.video_analyzed":
+            analysis = str(event.get("analysis") or "")
+            parts = ["🎙 <b>Готовый Reels проверен по фактической речи</b>"]
+            for offset in range(0, len(analysis), 3300):
+                parts.append(html.escape(analysis[offset:offset + 3300]))
+        elif kind == "stage.completed":
             stage = event.get("stage")
             content = ""
             artifact = Path(event.get("path", ""))
@@ -837,9 +966,30 @@ class Orchestrator:
                             media = ("video", video)
                         else:
                             media = ("document", document)
-                        self.telegram_save_visual_reference(update_id, message, media)
+                        saved = self.telegram_save_visual_reference(update_id, message, media)
+                        caption = str(message.get("caption") or "")
+                        ready_reels = bool(video and re.search(
+                            r"(?i)\b(готов\w*|записал\w*|публику\w*)\b.*\b(reels|рилс\w*)\b|"
+                            r"\b(reels|рилс\w*)\b.*\b(готов\w*|записал\w*|публику\w*)\b",
+                            caption,
+                        ))
+                        if ready_reels:
+                            analysis, latest = self.analyze_reels_video(
+                                saved, str(video.get("mime_type") or "video/mp4"), caption
+                            )
+                            self.event(
+                                latest["id"] if latest else None,
+                                latest["revision"] if latest else None,
+                                "reels.video_analyzed",
+                                {"stage": "visual09", "analysis": analysis,
+                                 "telegram_update_id": update_id},
+                            )
                         status, reason = "handled", "visual_reference"
-                        reply_text = "✅ Шаблон сохранён в библиотеку визуальных референсов."
+                        reply_text = (
+                            "✅ Готовый Reels сохранён, речь расшифрована и сравнена с утверждённым сценарием."
+                            if ready_reels else
+                            "✅ Шаблон сохранён в библиотеку визуальных референсов."
+                        )
                     except ValueError as exc:
                         status, reason = "rejected", str(exc)
                         reply_text = f"⚠️ Не удалось сохранить шаблон: {exc}"
@@ -948,6 +1098,10 @@ class Orchestrator:
         self.deduplicate_waiting_weekly_plans()
         self.resume_conditional_text_approvals()
         self.reconcile_orphaned_workflows()
+        try:
+            self.resume_unanalyzed_reels_videos()
+        except (OSError, ValueError, urllib.error.URLError) as exc:
+            print(f"Ready Reels analysis deferred: {exc}", file=sys.stderr, flush=True)
         self.log_workflow_snapshot()
         last_error = None
         telegram_backoff = max(2.0, float(interval))
@@ -1553,6 +1707,7 @@ class Orchestrator:
                     (json.dumps(payload, ensure_ascii=False), now(), asset),
                 )
                 next_stage = "visual09"
+                self.emit_reels_recording_packet(asset, rev)
             self.enqueue(asset, rev, next_stage)
             self.db.execute("UPDATE assets SET state=?,updated_at=? WHERE id=?", (f"{stage}_done", now(), asset))
             self.event(asset, rev, "stage.completed", {"stage": stage, "label": LABELS.get(stage, "[SYSTEM]"), "path": str(path), "sha256": digest, "internal_repair": internal_repair, "direct_text": direct_text, "conditional_approved": conditional_approved, "requires_plan_confirmation": bool(payload.get("research_plan_confirmation_required"))})
@@ -1612,6 +1767,8 @@ class Orchestrator:
             else:
                 self.enqueue(asset, rev, STAGES[STAGES.index(gate)+1])
                 self.db.execute("UPDATE assets SET state=?,updated_at=? WHERE id=?", (f"{gate}_approved", now(), asset))
+                if gate == "gate_text":
+                    self.emit_reels_recording_packet(asset, rev)
         else:
             restart = {"gate1": "plan06", "gate_text": "text07", "gate2": "visual09"}.get(gate)
             if restart:
