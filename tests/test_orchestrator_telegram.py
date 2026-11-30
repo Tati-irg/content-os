@@ -90,6 +90,32 @@ class Telegram(unittest.TestCase):
         publication = app.db.execute("SELECT * FROM publications").fetchone()
         self.assertEqual(publication["status"], "queued")
 
+    def test_release_reuses_prepared_jpeg_after_failed_attempt(self):
+        app = self.app(); app.init()
+        video = self.root / "ready.mp4"; video.write_bytes(b"video")
+        workspace = self.root / "assets" / "ready-reels-retry"
+        visual = workspace / "v1" / "visual_files"; visual.mkdir(parents=True)
+        (visual / "cover.png").write_bytes(b"png")
+        prepared = visual / "approved-reels-cover.jpg"; prepared.write_bytes(b"jpeg")
+        stamp = orchestrator.now()
+        app.db.execute(
+            """INSERT INTO assets
+               (id,cycle_id,state,factcheck_required,workspace,input_json,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?,?)""",
+            ("ready-reels-retry", "cycle", "release_authorized", 0, str(workspace),
+             json.dumps({"content_kind": "ready_reels", "video_path": str(video),
+                         "cover_title": "Title"}), stamp, stamp),
+        )
+        app.db.execute(
+            """INSERT INTO decisions(asset_id,revision,gate,decision,actor,note,created_at)
+               VALUES(?,1,'gate2','approved','tata','approved cover',?)""",
+            ("ready-reels-retry", stamp),
+        )
+        with patch.object(orchestrator, "queue_autopost",
+                          return_value={"slot_id": "ready-reels-retry-v1", "commit": "abc"}) as release:
+            app.queue_ready_reels_publication("ready-reels-retry")
+        self.assertEqual(Path(release.call_args.args[2]), prepared)
+
     @patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "super-secret"}, clear=False)
     def test_topic_routing_and_delivery_ledger(self):
         with patch("urllib.request.urlopen", self.urlopen):

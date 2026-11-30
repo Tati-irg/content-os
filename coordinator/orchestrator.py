@@ -746,9 +746,13 @@ class Orchestrator:
             item for item in media_root.rglob("*")
             if item.is_file() and item.suffix.lower() in {".png", ".jpg", ".jpeg"}
         ) if media_root.exists() else []
-        if not video.is_file() or len(covers) != 1:
+        prepared = [item for item in covers if item.name == "approved-reels-cover.jpg"]
+        source_covers = [item for item in covers if item.name != "approved-reels-cover.jpg"]
+        if not video.is_file() or (len(prepared) != 1 and len(source_covers) != 1):
             raise ValueError("Для выпуска нужен один сохранённый ролик и одна утверждённая обложка")
-        cover = covers[0]
+        # A failed release may already have produced this deterministic JPEG.
+        # It is a derivative of the approved PNG, not a second candidate cover.
+        cover = prepared[0] if len(prepared) == 1 else source_covers[0]
         if cover.suffix.lower() == ".png":
             try:
                 import cv2
