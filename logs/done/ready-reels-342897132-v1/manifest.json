@@ -1,0 +1,15 @@
+{
+  "slot_id": "ready-reels-342897132-v1",
+  "publish_at": "2000-01-01T00:00:00+00:00",
+  "approved": true,
+  "gate2": "16",
+  "networks": {
+    "ig": {
+      "text": "Время есть — отдохнуть не получается",
+      "media": [
+        "video.mp4"
+      ],
+      "cover": "cover.jpg"
+    }
+  }
+}
