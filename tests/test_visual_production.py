@@ -61,6 +61,15 @@ class VisualProductionTest(unittest.TestCase):
         self.assertTrue(apply_face_autofix(spec, replace))
         self.assertEqual(spec["slides"][0]["photo"], "1_k8VAjP_of1MKgzytj5PE19aZkkYC_wv")
 
+    def test_cover_overflow_reduces_title_and_expands_box(self):
+        spec = {"slides": [{"layout": "cover", "title": "Очень длинный заголовок", "title_size": 90}]}
+        diagnostic = "slide_01.png  cover  scale=0.72  OVERFLOW"
+        self.assertTrue(apply_face_autofix(spec, diagnostic))
+        slide = spec["slides"][0]
+        self.assertEqual(slide["title_size"], 70)
+        self.assertEqual(slide["title_bottom"], 230)
+        self.assertTrue(slide["hide_cover_nav"])
+
 
 if __name__ == "__main__":
     unittest.main()

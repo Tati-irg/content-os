@@ -61,6 +61,20 @@ def apply_face_autofix(spec: dict, diagnostic: str) -> bool:
     """Apply renderer face hints once, without asking Tata to move text by coordinates."""
     changed = False
     slides = spec.get("slides") or []
+    for match in re.finditer(r"(?m)^slide_(\d+)\.png\s+cover\s+scale=[\d.]+\s+OVERFLOW\s*$", diagnostic):
+        index = int(match.group(1)) - 1
+        if index < 0 or index >= len(slides):
+            continue
+        slide = slides[index]
+        if slide.get("layout") != "cover":
+            continue
+        old_size = int(slide.get("title_size") or 90)
+        new_size = max(42, int(old_size * .78))
+        updates = {"title_size": new_size, "title_top": 110, "title_bottom": 230,
+                   "hide_cover_nav": True}
+        for field, value in updates.items():
+            changed = slide.get(field) != value or changed
+            slide[field] = value
     for line in diagnostic.splitlines():
         if not line.startswith("AUTOFIX "):
             continue

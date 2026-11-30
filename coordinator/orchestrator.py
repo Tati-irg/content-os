@@ -696,10 +696,10 @@ class Orchestrator:
         resumed = 0
         for row in rows:
             payload = json.loads(row["input_json"])
-            if int(payload.get("visual_autoresume_version", 0)) >= 3:
+            if int(payload.get("visual_autoresume_version", 0)) >= 4:
                 continue
             asset, old_rev, new_rev = row["id"], row["revision"], row["revision"] + 1
-            payload["visual_autoresume_version"] = 3
+            payload["visual_autoresume_version"] = 4
             payload.pop("internal_visual_repair", None)
             payload.setdefault("system_notes", []).append(
                 "Повтори визуал новым рендером: автоматически перенеси текст на свободную сторону от лица."
