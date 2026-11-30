@@ -119,7 +119,7 @@ def pub_vk(text, media):
     r = call("wall.post", owner_id=f"-{gid}", from_group=1, message=text, attachments=",".join(attachments))
     return f"OK post_id={r.get('post_id')}"
 
-def pub_ig(text, media):
+def pub_ig(text, media, cover=None):
     tok, ig = env("META_PAGE_TOKEN"), env("IG_USER_ID")
     if not tok or not ig: return "SKIP: нет ключей"
     media = [rel(p) for p in media]
@@ -145,8 +145,14 @@ def pub_ig(text, media):
         raise RuntimeError("IG container timeout")
     if len(media) == 1 and is_video(media[0]):
         # Reels: вертикальное видео; обработка дольше, чем у картинки
-        cont = post(f"/{ig}/media", media_type="REELS", video_url=raw_url(media[0]),
-                    caption=text, share_to_feed="true")
+        params = {"media_type": "REELS", "video_url": raw_url(media[0]),
+                  "caption": text, "share_to_feed": "true"}
+        if cover:
+            cover_path = rel(cover)
+            if not _warm_url(raw_url(cover_path)):
+                raise RuntimeError(f"обложка не появилась в raw-кэше: {cover_path}")
+            params["cover_url"] = raw_url(cover_path)
+        cont = post(f"/{ig}/media", **params)
         wait(cont["id"], tries=48)  # до 4 минут на перекодирование
     elif len(media) > 1:
         kids = []
@@ -220,7 +226,11 @@ def main():
                     entry["networks"][net] = "SKIP: неизвестная сеть"; continue
                 media = [str(mp.parent / p) for p in payload.get("media", [])]
                 try:
-                    entry["networks"][net] = fn(payload.get("text", ""), media)
+                    cover = str(mp.parent / payload["cover"]) if payload.get("cover") else None
+                    entry["networks"][net] = (
+                        fn(payload.get("text", ""), media, cover)
+                        if net == "ig" else fn(payload.get("text", ""), media)
+                    )
                 except Exception as e:
                     entry["networks"][net] = f"ERROR: {e}"
             entry["status"] = "DONE"

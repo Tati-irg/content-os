@@ -47,6 +47,49 @@ class Telegram(unittest.TestCase):
 
     def app(self): return orchestrator.Orchestrator(self.root, self.config)
 
+    def test_exact_natural_release_queues_reels_once(self):
+        app = self.app(); app.init()
+        video = self.root / "ready.mp4"; video.write_bytes(b"video")
+        workspace = self.root / "assets" / "ready-reels-42"
+        visual = workspace / "v1" / "visual_files"
+        visual.mkdir(parents=True); (visual / "cover.jpg").write_bytes(b"jpeg")
+        stamp = orchestrator.now()
+        app.db.execute(
+            """INSERT INTO assets
+               (id,cycle_id,state,factcheck_required,workspace,input_json,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?,?)""",
+            ("ready-reels-42", "cycle", "waiting_release", 0, str(workspace),
+             json.dumps({"content_kind": "ready_reels", "video_path": str(video),
+                         "cover_title": "Время есть — отдохнуть не получается"}, ensure_ascii=False),
+             stamp, stamp),
+        )
+        app.db.execute(
+            """INSERT INTO jobs
+               (asset_id,revision,stage,status,idempotency_key,available_at,created_at,updated_at)
+               VALUES(?,1,'release','waiting',?,?,?,?)""",
+            ("ready-reels-42", "ready-reels-42:1:release", stamp, stamp, stamp),
+        )
+        app.db.execute(
+            """INSERT INTO decisions(asset_id,revision,gate,decision,actor,note,created_at)
+               VALUES(?,1,'gate2','approved','tata','approved cover',?)""",
+            ("ready-reels-42", stamp),
+        )
+        queued = {"slot_id": "ready-reels-42-v1", "commit": "abc123", "manifest": {}}
+        with patch.object(orchestrator, "queue_autopost", return_value=queued) as release:
+            result, route = app.telegram_apply_topic_text(
+                "publication/gates", "Утверждаю, публикуй", "42", 90, 91
+            )
+            self.assertEqual(route, "publish")
+            self.assertEqual(result["status"], "queued_for_publication")
+            self.assertEqual(app.status("ready-reels-42")["state"], "release_authorized")
+            self.assertEqual(release.call_count, 1)
+            with self.assertRaisesRegex(ValueError, "повтор заблокирован"):
+                app.telegram_apply_topic_text(
+                    "publication/gates", "Утверждаю, публикуй", "42", 92, 93
+                )
+        publication = app.db.execute("SELECT * FROM publications").fetchone()
+        self.assertEqual(publication["status"], "queued")
+
     @patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "super-secret"}, clear=False)
     def test_topic_routing_and_delivery_ledger(self):
         with patch("urllib.request.urlopen", self.urlopen):

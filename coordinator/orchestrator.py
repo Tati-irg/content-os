@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Durable, local Content OS orchestration.  This module never publishes."""
+"""Durable Content OS orchestration with explicit, guarded publication release."""
 from __future__ import annotations
 
 import argparse
@@ -23,8 +23,10 @@ import re
 
 try:
     from visual_production import produce_visuals
+    from github_release import queue_autopost
 except ModuleNotFoundError:  # package import in tests
     from .visual_production import produce_visuals
+    from .github_release import queue_autopost
 
 STAGES = ("research", "gate_research", "plan06", "gate1", "text07", "factcheck08", "text07_final",
           "gate_text", "visual09", "audit", "package", "gate2", "release")
@@ -99,6 +101,11 @@ class Orchestrator:
           cached_tokens INTEGER NOT NULL DEFAULT 0, thinking_tokens INTEGER NOT NULL DEFAULT 0,
           search_queries INTEGER NOT NULL DEFAULT 0, estimated_usd REAL,
           created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS publications(
+          asset_id TEXT NOT NULL, revision INTEGER NOT NULL, slot_id TEXT NOT NULL UNIQUE,
+          status TEXT NOT NULL, commit_sha TEXT, result_json TEXT,
+          created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+          PRIMARY KEY(asset_id,revision));
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
         """)
         self.event(None, None, "system.initialized", {"database": str(self.db_path)})
@@ -600,6 +607,21 @@ class Orchestrator:
         value = value.strip()
         if not value:
             raise ValueError("Пустое сообщение")
+        if topic == "publication/gates" and re.fullmatch(
+            r"(?i)\s*утверждаю\s*[,;:\u2014-]?\s*публикуй[.!]?\s*", value
+        ):
+            candidates = self.db.execute(
+                """SELECT * FROM assets
+                   WHERE state IN ('waiting_release','release_authorized')
+                   ORDER BY updated_at DESC"""
+            ).fetchall()
+            if len(candidates) != 1:
+                raise ValueError("Не нашла один готовый к выпуску материал")
+            asset = candidates[0]["id"]
+            if candidates[0]["state"] == "waiting_release":
+                self.decide(asset, "release", "approved", f"{source}:{user_id}", value)
+            response = self.queue_ready_reels_publication(asset)
+            return response, "publish"
         new_case = topic == "visual09" and bool(re.match(r"^\s*новый\s+кейс\b", value, re.I))
         new_live = topic == "text07" and bool(re.match(
             r"^\s*(?:новый\s+)?(?:прямой\s+эфир|эфир)\b", value, re.I
@@ -703,6 +725,67 @@ class Orchestrator:
         response = self.decide(waiting[0]["id"], gate, "approved" if approve else "rejected",
                                f"{source}:{user_id}", value)
         return response, "approve" if approve else "feedback"
+
+    def queue_ready_reels_publication(self, asset):
+        """Atomically queue one authorized Reels package for the GitHub autopublisher."""
+        row = self.db.execute("SELECT * FROM assets WHERE id=?", (asset,)).fetchone()
+        if not row or row["state"] != "release_authorized":
+            raise ValueError("Материал ещё не разрешён к выпуску")
+        revision = int(row["revision"])
+        existing = self.db.execute(
+            "SELECT * FROM publications WHERE asset_id=? AND revision=?", (asset, revision)
+        ).fetchone()
+        if existing:
+            raise ValueError("Этот материал уже передан в публикацию; повтор заблокирован")
+        payload = json.loads(row["input_json"])
+        if payload.get("content_kind") != "ready_reels":
+            raise ValueError("Автопубликация сейчас разрешена только для готового Reels")
+        video = Path(str(payload.get("video_path") or ""))
+        media_root = Path(row["workspace"]) / f"v{revision}" / "visual_files"
+        covers = sorted(
+            item for item in media_root.rglob("*")
+            if item.is_file() and item.suffix.lower() in {".png", ".jpg", ".jpeg"}
+        ) if media_root.exists() else []
+        if not video.is_file() or len(covers) != 1:
+            raise ValueError("Для выпуска нужен один сохранённый ролик и одна утверждённая обложка")
+        cover = covers[0]
+        if cover.suffix.lower() == ".png":
+            try:
+                import cv2
+                image = cv2.imread(str(cover))
+                if image is None:
+                    raise ValueError
+                converted = cover.with_name("approved-reels-cover.jpg")
+                if not cv2.imwrite(str(converted), image, [cv2.IMWRITE_JPEG_QUALITY, 92]):
+                    raise ValueError
+                cover = converted
+            except (ImportError, ValueError):
+                raise ValueError("Не удалось подготовить утверждённую обложку для Instagram") from None
+        gate2 = self.db.execute(
+            """SELECT id FROM decisions WHERE asset_id=? AND revision=? AND gate='gate2'
+               AND decision='approved' ORDER BY id DESC LIMIT 1""",
+            (asset, revision),
+        ).fetchone()
+        if not gate2:
+            raise ValueError("Нет утверждения финальной обложки")
+        caption = str(payload.get("publication_caption") or payload.get("cover_title") or "").strip()
+        if not caption:
+            raise ValueError("Не найдена подпись публикации")
+        slot_id = f"{asset}-v{revision}"
+        result = queue_autopost(slot_id, video, cover, caption, str(gate2["id"]))
+        stamp = now()
+        self.db.execute(
+            """INSERT INTO publications
+               (asset_id,revision,slot_id,status,commit_sha,result_json,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?,?)""",
+            (asset, revision, slot_id, "queued", result.get("commit"),
+             json.dumps(result, ensure_ascii=False), stamp, stamp),
+        )
+        self.event(asset, revision, "publication.queued", {
+            "slot_id": slot_id, "commit": result.get("commit"), "label": "[PUBLISH]",
+        })
+        return {"status": "queued_for_publication", "asset_id": asset,
+                "slot_id": slot_id, "commit": result.get("commit")}
 
     def return_to_text(self, asset, note, actor="telegram", auto_approve=False, decision_id=None):
         """Rewind an approved-plan material from visuals to writing without repeating research."""
@@ -950,7 +1033,9 @@ class Orchestrator:
                 title, topic_name, action = instructions[gate]
                 parts = [f"⏸ <b>{title}</b>\nОткрой тему {topic_name} и посмотри результат.\n\n{action}\n\nСлужебные команды копировать не нужно."]
             elif gate == "release":
-                parts = [f"🚦 <b>Пакет готов, но публикация заблокирована</b>\nПроверь финальный пакет в теме «Публикации». Для фактического выпуска потребуется отдельное точное подтверждение:\n<code>/approve {html.escape(asset)} release публикуй</code>"]
+                parts = ["🚦 <b>Пакет готов к выпуску</b>\n"
+                         "Проверь финальный пакет в теме «Публикации». "
+                         "Если всё верно, напиши там точно: «Утверждаю, публикуй»."]
             else:
                 parts = ["⏸ <b>Нужно решение Таты</b>\nПроверь результат в соответствующей рабочей теме."]
         elif kind == "job.dead_letter":
@@ -971,6 +1056,10 @@ class Orchestrator:
             parts = ["⚠️ <b>Визуал остановлен проверкой качества</b>\n" + detail]
         elif kind == "visual.repairing":
             return
+        elif kind == "publication.queued":
+            parts = ["🚀 <b>Reels передан в автопубликатор</b>\n"
+                     "Видео, обложка и подпись загружены одним пакетом. "
+                     "Повторная отправка этого же пакета заблокирована."]
         elif kind == "workflow.returned_to_text":
             return
         elif kind == "stage.started":
@@ -1143,6 +1232,8 @@ class Orchestrator:
                     else:
                         action, asset, gate, note = match.group(1), match.group(2), match.group(3), match.group(4) or "Telegram approval"
                         response = self.decide(asset, gate, "approved" if action == "approve" else "rejected", f"telegram:{user_id}", note)
+                        if action == "approve" and gate == "release":
+                            response = self.queue_ready_reels_publication(asset)
                         status, reason = "handled", action
                 except ValueError as exc:
                     status, reason = "rejected", str(exc)
@@ -1167,6 +1258,9 @@ class Orchestrator:
                         elif routed == "conditional_approve":
                             reply_text = ("✅ Утверждение с поправкой принято. Сначала внесу указанное изменение "
                                           "и проведу внутреннюю проверку, затем автоматически продолжу визуалы.")
+                        elif routed == "publish":
+                            reply_text = ("🚀 Reels передан в автопубликацию. Видео, обложка и подпись "
+                                          "отправлены одним пакетом; повторная публикация заблокирована.")
                     except ValueError as exc:
                         status, reason = "rejected", str(exc)
                         reply_text = f"⚠️ Сообщение не применено: {exc}"
