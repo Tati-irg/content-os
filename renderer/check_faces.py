@@ -1,4 +1,4 @@
-"""Post-render check: every slide with a photo must show a whole face, and the face must be in the light
+"""Post-render check: every slide with a photo must show a whole face, keep text off it, and keep it in the light
 (Тата 2.11.2026: covers have dark gradients, a face half in shadow looks «наполовину демон, наполовину ангел»).
 Light = median L* of the inner face: <35 fails («В ТЕНИ»), <40 or a strong light/shadow split warns («СВЕТ?», check by eye).
 A slide with "scene": true (generated people, not Татьяна) is not light-checked.
@@ -9,6 +9,8 @@ import numpy as np
 
 spec, out = sys.argv[1], sys.argv[2]
 slides = json.load(open(spec))['slides']
+report_path = os.path.join(out, 'render_report.json')
+report = json.load(open(report_path))['slides'] if os.path.exists(report_path) else []
 MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'models', 'yunet.onnx')
 
 def faces(img):
@@ -30,6 +32,19 @@ for i, s in enumerate(slides, 1):
         bad.append(i)
         continue
     x, y, fw, fh = max(ok, key=lambda f: f[2] * f[3])
+    pad = max(12, int(min(fw, fh) * .08))
+    face = (x - pad, y - pad, x + fw + pad, y + fh + pad)
+    boxes = report[i - 1].get('text_boxes', []) if i <= len(report) else []
+    overlaps = []
+    for box in boxes:
+        bx1, by1 = box['x'], box['y']
+        bx2, by2 = bx1 + box['width'], by1 + box['height']
+        if min(face[2], bx2) > max(face[0], bx1) and min(face[3], by2) > max(face[1], by1):
+            overlaps.append(box)
+    if overlaps:
+        print(f'slide {i:02d} {s["photo"]}: TEXT ON FACE ({len(overlaps)} line(s)): move text, crop, or choose another photo')
+        bad.append(i)
+        continue
     inner = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)[y + fh // 5:y + fh, x + fw // 6:x + fw - fw // 6, 0].astype(float) * 100 / 255
     p25, med, p75 = np.percentile(inner, [25, 50, 75])
     light = f'light {med:.0f} (spread {p75 - p25:.0f})'

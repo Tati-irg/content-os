@@ -475,7 +475,14 @@ class Orchestrator:
             error = html.escape(str(event.get("error", "Неизвестная ошибка"))[:700])
             parts = [f"⚠️ <b>Работа остановлена</b>\nЭтап: {html.escape(str(event.get('stage', '')))}\nПричина: {error}"]
         elif kind == "visual.blocked":
-            parts = ["⚠️ <b>Готовые изображения не созданы</b>\nВизуальная ветка вернула текстовый отчёт, но не создала ни одного PNG/JPG. Это не считается готовой работой, не отправлено на утверждение и дальше не пойдёт."]
+            reason = str(event.get("reason", ""))
+            if "TEXT ON FACE" in reason:
+                detail = "Автоматическая проверка обнаружила текст на лице. Неудачные файлы удалены и на утверждение не отправлены."
+            else:
+                detail = "Визуальная ветка не создала полный комплект качественных изображений. Незавершённые файлы удалены и на утверждение не отправлены."
+            parts = ["⚠️ <b>Визуал остановлен проверкой качества</b>\n" + detail]
+        elif kind == "visual.repairing":
+            return
         elif kind == "stage.started":
             stage = event.get("stage")
             if stage in {"text07", "factcheck08", "text07_final"}:
@@ -775,11 +782,11 @@ class Orchestrator:
             if stage == "visual09" and self.config.get("commands", {}).get("visual09"):
                 workspace = Path(self.db.execute("SELECT workspace FROM assets WHERE id=?", (asset,)).fetchone()["workspace"])
                 folder = workspace / f"v{rev}"
+                visual_error = ""
                 try:
                     produce_visuals(content, folder)
-                except (ValueError, OSError, subprocess.SubprocessError):
-                    # The no-files guard below emits the concise human-facing block.
-                    pass
+                except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                    visual_error = str(exc)
                 media_root = folder / "visual_files"
                 media_files = sorted(
                     item for item in media_root.rglob("*")
@@ -789,8 +796,41 @@ class Orchestrator:
                 ) if media_root.exists() else []
                 if not media_files:
                     self.db.execute("UPDATE jobs SET status='done',lease_owner=NULL,lease_until=NULL,updated_at=? WHERE id=?", (now(), job["id"]))
+                    asset_row = self.db.execute("SELECT * FROM assets WHERE id=?", (asset,)).fetchone()
+                    payload = json.loads(asset_row["input_json"])
+                    previous_repair = payload.get("internal_visual_repair") or {}
+                    if int(previous_repair.get("attempt", 0)) < 1:
+                        new_rev = rev + 1
+                        payload["internal_visual_repair"] = {
+                            "attempt": 1,
+                            "instruction": "Пересобери визуал другим кадрированием или компоновкой. Текст не должен пересекаться с лицом; лицо не затемнять.",
+                            "renderer_feedback": visual_error[-1600:],
+                        }
+                        preserved = self.db.execute(
+                            "SELECT stage,path,sha256 FROM artifacts WHERE asset_id=? AND revision=? AND status='current'",
+                            (asset, rev),
+                        ).fetchall()
+                        self.db.execute("UPDATE artifacts SET status='stale' WHERE asset_id=? AND revision=?", (asset, rev))
+                        self.db.execute(
+                            "UPDATE jobs SET status='stale' WHERE asset_id=? AND revision=? AND status IN ('queued','waiting','running')",
+                            (asset, rev),
+                        )
+                        self.db.execute(
+                            "UPDATE assets SET revision=?,state='repairing_visual',input_json=?,updated_at=? WHERE id=?",
+                            (new_rev, json.dumps(payload, ensure_ascii=False), now(), asset),
+                        )
+                        for item in preserved:
+                            if item["stage"] in {"research", "plan06", "text07", "factcheck08", "text07_final"}:
+                                self.db.execute(
+                                    """INSERT INTO artifacts(asset_id,revision,stage,path,sha256,status,created_at)
+                                    VALUES(?,?,?,?,?,'current',?)""",
+                                    (asset, new_rev, item["stage"], item["path"], item["sha256"], now()),
+                                )
+                        self.enqueue(asset, new_rev, "visual09")
+                        self.event(asset, new_rev, "visual.repairing", {"reason": "quality check"})
+                        return {"status": "repairing", "asset_id": asset, "stage": "visual09"}
                     self.db.execute("UPDATE assets SET state='visual_files_missing',updated_at=? WHERE id=?", (now(), asset))
-                    self.event(asset, rev, "visual.blocked", {"stage": "visual09", "reason": "no generated media files"})
+                    self.event(asset, rev, "visual.blocked", {"stage": "visual09", "reason": visual_error or "no generated media files"})
                     return {"status": "blocked", "asset_id": asset, "stage": stage, "error": "no generated media files"}
             blocked_handoff = stage in {"text07", "factcheck08", "text07_final"} and re.search(
                 r"(?im)^\s*(?:STATUS:\s*)?BLOCKED\b|HANDOFF REJECTED|Чего не хватает для проведения фактчека", content

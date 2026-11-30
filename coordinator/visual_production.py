@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 
 try:
@@ -53,8 +54,8 @@ def _photos(payload: dict) -> set[str]:
     return result
 
 
-def produce_visuals(content: str, revision_folder: Path,
-                    catalog_path: Path = CATALOG) -> list[Path]:
+def _produce_visuals(content: str, revision_folder: Path,
+                     catalog_path: Path = CATALOG) -> list[Path]:
     payload = parse_visual_payload(content)
     catalog = load_catalog(catalog_path)
     output = revision_folder / "visual_files"
@@ -68,7 +69,7 @@ def produce_visuals(content: str, revision_folder: Path,
         download_image(file_id, catalog_path, photos / f"{file_id}_source{suffix}")
 
     made = []
-    env = {**os.environ, "PHOTO_DIR": str(photos), "SKIP_FACE_CHECK": "1"}
+    env = {**os.environ, "PHOTO_DIR": str(photos)}
     for item in payload["visual_specs"]:
         name = _safe_name(str(item.get("name", "")), "visual name")
         spec = item.get("spec")
@@ -104,4 +105,17 @@ def produce_visuals(content: str, revision_folder: Path,
     if not made:
         raise ValueError("visual production created no image files")
     return made
+
+
+def produce_visuals(content: str, revision_folder: Path,
+                    catalog_path: Path = CATALOG) -> list[Path]:
+    """Render all files atomically: a failed slide never leaves an approvable partial set."""
+    output = revision_folder / "visual_files"
+    if output.exists():
+        shutil.rmtree(output)
+    try:
+        return _produce_visuals(content, revision_folder, catalog_path)
+    except Exception:
+        shutil.rmtree(output, ignore_errors=True)
+        raise
 

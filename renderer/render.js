@@ -60,7 +60,7 @@ const ph = (s, box, zoom = 1, focus = [50, 30]) => s.photo
 // Keep the scrim on the text side and leave the rest of the photo unfiltered.
 function coverPhoto(s, zoom, focus, defaultAngle, light = false, fullBleed = true) {
   if (!s.photo) return '';
-  const { angle = defaultAngle, opacity = .28, span = 55 } = s.photo_gradient || {};
+  const { angle = defaultAngle, opacity = .38, span = 55 } = s.photo_gradient || {};
   const tint = light ? '245,245,244' : '43,44,48';
   const [x, y] = s.focus || focus;
   const size = Math.max(1, s.zoom || zoom);
@@ -333,9 +333,23 @@ html,body{width:${W}px;height:${H}px;overflow:hidden}.s{position:relative;width:
         });
       }
       await page.waitForTimeout(150);
+      const textBoxes = await page.evaluate(() => {
+        const boxes = [];
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        while (walker.nextNode()) {
+          const node = walker.currentNode;
+          if (!node.textContent.trim()) continue;
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          for (const r of range.getClientRects()) {
+            if (r.width > 1 && r.height > 1) boxes.push({ x: r.x, y: r.y, width: r.width, height: r.height });
+          }
+        }
+        return boxes;
+      });
       const file = path.join(outDir, `slide_${String(i + 1).padStart(2, '0')}.png`);
       await page.screenshot({ path: file });
-      report.push({ slide: i + 1, layout: s.layout, file: path.basename(file), text_scale: fit.zoom, fits: fit.ok });
+      report.push({ slide: i + 1, layout: s.layout, file: path.basename(file), text_scale: fit.zoom, fits: fit.ok, text_boxes: textBoxes });
     }
   });
   fs.writeFileSync(path.join(outDir, 'render_report.json'), JSON.stringify({ template: spec.template, accent: spec.accent || null, ...(spec.appearance ? { appearance: spec.appearance } : {}), slides: report }, null, 2));
