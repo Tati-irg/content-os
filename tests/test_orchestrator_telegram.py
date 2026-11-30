@@ -377,5 +377,24 @@ READINESS TABLE SECRET""")
         app.run_until_blocked()
         self.assertEqual(app.status("conditional")["state"], "waiting_gate2")
 
+    def test_workflow_runs_before_telegram_delivery_backlog(self):
+        app = self.app(); app.init()
+        calls = []
+
+        def stop_after_delivery(limit=20):
+            calls.append(("delivery", limit))
+            raise KeyboardInterrupt
+
+        app.ensure_telegram_topic = lambda *args: None
+        app.telegram_poll_once = lambda: calls.append(("poll", None))
+        app.run_until_blocked = lambda: calls.append(("workflow", None))
+        app.retry_telegram_deliveries = stop_after_delivery
+        with self.assertRaises(KeyboardInterrupt):
+            app.serve(interval=0)
+
+        self.assertEqual(calls, [
+            ("poll", None), ("workflow", None), ("delivery", 1),
+        ])
+
 
 if __name__ == "__main__": unittest.main()

@@ -946,13 +946,16 @@ class Orchestrator:
                     print(message, file=sys.stderr, flush=True)
                     last_error = message
             try:
-                self.retry_telegram_deliveries()
-            except (OSError, ValueError, urllib.error.URLError) as exc:
-                print(f"Telegram delivery retry error: {exc}", file=sys.stderr, flush=True)
-            try:
+                # Content production must not wait behind a Telegram outage or a
+                # backlog of failed deliveries. Persisted output is delivered
+                # afterwards and remains queued until Telegram is available.
                 self.run_until_blocked()
             except (OSError, ValueError, urllib.error.URLError) as exc:
                 print(f"Workflow loop error: {exc}", file=sys.stderr, flush=True)
+            try:
+                self.retry_telegram_deliveries(limit=1)
+            except (OSError, ValueError, urllib.error.URLError) as exc:
+                print(f"Telegram delivery retry error: {exc}", file=sys.stderr, flush=True)
             time.sleep(interval)
 
     def resume_blocked_visuals(self):
