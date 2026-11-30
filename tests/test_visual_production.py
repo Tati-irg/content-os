@@ -4,7 +4,10 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from coordinator.visual_production import apply_face_autofix, normalize_visual_spec, parse_visual_payload, produce_visuals
+from coordinator.visual_production import (
+    apply_face_autofix, normalize_visual_spec, parse_visual_payload, produce_visuals,
+    validate_carousel_size,
+)
 
 
 class VisualProductionTest(unittest.TestCase):
@@ -69,6 +72,17 @@ class VisualProductionTest(unittest.TestCase):
         self.assertEqual(slide["title_size"], 70)
         self.assertEqual(slide["title_bottom"], 230)
         self.assertTrue(slide["hide_cover_nav"])
+
+    def test_carousel_requires_eight_to_ten_slides(self):
+        with self.assertRaisesRegex(ValueError, "8–10 meaningful slides"):
+            validate_carousel_size("day-1-carousel", {"slides": [{}] * 4})
+        validate_carousel_size("day-1-carousel", {"slides": [{}] * 8})
+        validate_carousel_size("day-1-carousel", {"slides": [{}] * 10})
+        with self.assertRaisesRegex(ValueError, "8–10 meaningful slides"):
+            validate_carousel_size("day-1-carousel", {"slides": [{}] * 11})
+
+    def test_single_reels_cover_is_not_treated_as_carousel(self):
+        validate_carousel_size("day-1-reels-cover", {"slides": [{}]})
 
 
 if __name__ == "__main__":

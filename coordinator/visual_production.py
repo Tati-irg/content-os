@@ -21,6 +21,7 @@ SAFE_NAME = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 KNOWN_ICONS = {"moon", "heart", "bolt", "user", "users", "msg", "clock", "layers",
                "alert", "target", "home", "brain", "check", "shield", "eye", "book"}
 VERIFIED_FACE_PHOTO = "1_k8VAjP_of1MKgzytj5PE19aZkkYC_wv"
+STORY_FEED_LABEL = "НОВЫЙ ПОСТ УЖЕ В ЛЕНТЕ"
 
 
 def parse_visual_payload(content: str) -> dict:
@@ -118,6 +119,18 @@ def normalize_visual_spec(spec: dict) -> None:
                     item["icon"] = "check"
 
 
+def validate_carousel_size(name: str, spec: dict) -> None:
+    """A full carousel has 8–10 slides; single Reels covers remain valid."""
+    if "carousel" not in name.lower():
+        return
+    count = len(spec.get("slides") or [])
+    if not 8 <= count <= 10:
+        raise ValueError(
+            f"carousel {name} must contain 8–10 meaningful slides; got {count}. "
+            "Put the remaining detail into the publication caption."
+        )
+
+
 def _produce_visuals(content: str, revision_folder: Path,
                      catalog_path: Path = CATALOG) -> list[Path]:
     payload = parse_visual_payload(content)
@@ -144,6 +157,7 @@ def _produce_visuals(content: str, revision_folder: Path,
         if not isinstance(spec, dict):
             raise ValueError("visual spec must be an object")
         normalize_visual_spec(spec)
+        validate_carousel_size(name, spec)
         spec["photo_dir"] = str(photos)
         target = output / name
         target.mkdir(parents=True, exist_ok=True)
@@ -168,6 +182,7 @@ def _produce_visuals(content: str, revision_folder: Path,
     if stories:
         for item in stories:
             item["file"] = _safe_name(str(item.get("file", "")), "story filename") + ".png"
+            item["label"] = STORY_FEED_LABEL
         story_dir = output / "stories"
         story_spec = output / "stories.json"
         story_spec.write_text(json.dumps(stories, ensure_ascii=False, indent=2), encoding="utf-8")

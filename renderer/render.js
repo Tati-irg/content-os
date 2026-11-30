@@ -60,14 +60,14 @@ const ph = (s, box, zoom = 1, focus = [50, 30]) => s.photo
 // Keep the scrim on the text side and leave the rest of the photo unfiltered.
 function coverPhoto(s, zoom, focus, defaultAngle, light = false, fullBleed = true) {
   if (!s.photo) return '';
-  const { angle = defaultAngle, opacity = .38, span = 55 } = s.photo_gradient || {};
+  const { angle = defaultAngle, opacity = .52, span = 62 } = s.photo_gradient || {};
   const tint = light ? '245,245,244' : '43,44,48';
   const [x, y] = s.focus || focus;
   const size = Math.max(1, s.zoom || zoom);
   const photo = fullBleed
     ? `<img class="cover-photo" src="/photo" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:${x}% ${y}%;transform:scale(${size});transform-origin:${x}% ${y}%">`
     : `<div style="position:absolute;inset:0;${ph(s, 0, zoom, focus)}"></div>`;
-  return `${photo}<div class="${fullBleed ? 'cover-scrim' : ''}" style="position:absolute;${fullBleed ? 'display:none;' : 'inset:0;'}background:linear-gradient(${angle}deg,rgba(${tint},${opacity}),rgba(${tint},0) ${span}%)"></div>`;
+  return `${photo}<div class="${fullBleed ? 'cover-scrim' : ''}" style="position:absolute;inset:0;background:linear-gradient(${angle}deg,rgba(${tint},${opacity}),rgba(${tint},0) ${span}%)"></div>`;
 }
 
 /* ======================= T01 dark editorial ======================= */
@@ -249,8 +249,8 @@ function validate(spec) {
       if (!s.photo || !['cover', 'cta'].includes(s.layout) ||
           (s.layout === 'cta' && spec.template !== 'T03') ||
           !g || typeof g !== 'object' || Array.isArray(g) ||
-          !inRange(g.angle, 0, 360) || !inRange(g.opacity, .05, .40) || !inRange(g.span, 10, 65)) {
-        errs.push(`${at}: photo_gradient requires a photo cover or T03 photo CTA, angle 0–360, opacity .05–.40, span 10–65`);
+          !inRange(g.angle, 0, 360) || !inRange(g.opacity, .05, .65) || !inRange(g.span, 10, 75)) {
+        errs.push(`${at}: photo_gradient requires a photo cover or T03 photo CTA, angle 0–360, opacity .05–.65, span 10–75`);
       }
     }
     if (s.photo) try { photoFile(s.photo, spec.photo_dir || PHOTO_DIR); } catch (e) { errs.push(`${at}: ${e.message}`); }
@@ -308,30 +308,7 @@ html,body{width:${W}px;height:${H}px;overflow:hidden}.s{position:relative;width:
         }
         return { zoom: z, ok: fits() };
       }, s.layout !== 'cover');
-      if (s.layout === 'cover' && s.photo) {
-        await page.evaluate(async () => {
-          await document.querySelector('.cover-photo').decode();
-          const scrim = document.querySelector('.cover-scrim');
-          const slide = document.querySelector('.s').getBoundingClientRect();
-          for (const block of document.querySelectorAll('.fit > div, .cover-label')) {
-            const bounds = block.getBoundingClientRect();
-            const layer = scrim.cloneNode();
-            const padding = 88;
-            const mask = 'transparent, black 72px, black calc(100% - 72px), transparent';
-            Object.assign(layer.style, {
-              display: 'block',
-              left: `${bounds.left - slide.left - padding}px`,
-              top: `${bounds.top - slide.top - padding}px`,
-              width: `${bounds.width + padding * 2}px`,
-              height: `${bounds.height + padding * 2}px`,
-              maskImage: `linear-gradient(90deg, ${mask}), linear-gradient(180deg, ${mask})`,
-              maskComposite: 'intersect',
-            });
-            scrim.before(layer);
-          }
-          scrim.remove();
-        });
-      }
+      if (s.layout === 'cover' && s.photo) await page.evaluate(() => document.querySelector('.cover-photo').decode());
       await page.waitForTimeout(150);
       const textBoxes = await page.evaluate(() => {
         const boxes = [];

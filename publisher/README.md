@@ -63,7 +63,7 @@ Om repost автоматически переносит публикации и�
 
 | kind | Instagram | Threads | VK | Telegram |
 |---|---|---|---|---|
-| `carousel` (`slides_dir`, `slide_*.png`) | карусель 2–10 | карусель 2–20 | фото (до 10 вложений вместе с PDF) | sendMediaGroup, затем текст |
+| `carousel` (`slides_dir`, `slide_*.png`) | технически до 20; правило Content OS — 8–10 | карусель 2–20 | фото (до 10 вложений вместе с PDF) | sendMediaGroup, затем текст |
 | `image` (`image`) | фото | фото | фото | sendPhoto с подписью (≤1024), иначе фото + текст |
 | `reels` (`video`, опц. `cover`) | Reels (resumable upload, share_to_feed) | видео | обложка + текст (видео в VK нужен user token) | sendVideo, затем текст |
 | `story` (`image`, 1080×1920) | история | — | — | — |
