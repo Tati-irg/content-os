@@ -261,6 +261,23 @@ class Flow(unittest.TestCase):
         self.assertEqual(app.status("new-plan")["state"], "waiting_gate1")
         self.assertEqual(app.status("old-plan")["state"], "superseded_weekly_plan")
 
+    def test_conditional_approval_recovers_internal_handoff_block(self):
+        app = Orchestrator(self.root)
+        app.init()
+        app.submit("blocked-amendment", "c1", {"topic": "fixture"}, False)
+        app.db.execute(
+            """INSERT INTO decisions(asset_id,revision,gate,decision,actor,note,created_at)
+               VALUES('blocked-amendment',1,'gate_text','approved','human',
+               'Правка: карусель не готовить, только обложку. Утверждаю','now')"""
+        )
+        app.db.execute(
+            "UPDATE assets SET state='internal_handoff_blocked' WHERE id='blocked-amendment'"
+        )
+        self.assertEqual(app.resume_conditional_text_approvals(), 1)
+        status = app.status("blocked-amendment")
+        self.assertEqual(status["state"], "revising_text")
+        self.assertEqual(status["revision"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

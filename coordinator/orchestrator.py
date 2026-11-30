@@ -1076,7 +1076,7 @@ class Orchestrator:
     def resume_conditional_text_approvals(self):
         """Apply amendments that were historically mistaken for plain approval."""
         states = ("gate_text_approved", "visual09_done", "waiting_gate2",
-                  "repairing_visual", "visual_files_missing")
+                  "repairing_visual", "visual_files_missing", "internal_handoff_blocked")
         placeholders = ",".join("?" for _ in states)
         assets = self.db.execute(
             f"SELECT * FROM assets WHERE state IN ({placeholders}) ORDER BY updated_at DESC",
