@@ -61,6 +61,9 @@ def stage_instructions(stage: str) -> str:
     reserve = ROOT / "docs" / "content-os" / "plans" / "CURRENT_RESERVE.md"
     if stage in {"research", "plan06"} and reserve.is_file():
         blocks.append(f"\n--- CURRENT_RESERVE.md ---\n{read_text(reserve)}")
+    photobank = ROOT / "docs" / "content-os" / "visual" / "drive_photobank.json"
+    if stage == "visual09" and photobank.is_file():
+        blocks.append(f"\n--- APPROVED_DRIVE_PHOTOBANK.json ---\n{read_text(photobank, 80_000)}")
     return "".join(blocks)
 
 
@@ -228,6 +231,9 @@ Photo Face Check или Grid Preview, если реальные PNG/JPG не б�
 проверены. Текстовый production record, список слайдов и описание макета не
 считаются готовой обложкой или каруселью. Если нет доступных исходных фотографий,
 шаблонов или инструмента рендера, верни BLOCKED и назови отсутствующий ресурс.
+APPROVED_DRIVE_PHOTOBANK — это разрешённый каталог исходных фотографий. Можно
+выбирать только указанные в нём file id; произвольные ссылки запрещены. Само
+наличие записи в каталоге не означает, что фотография уже скачана или просмотрена.
 Не имитируй пути к файлам и результаты визуальной проверки. В GATE 2 можно
 передавать только существующие медиафайлы.
 """
