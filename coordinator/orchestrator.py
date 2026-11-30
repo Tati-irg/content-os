@@ -431,11 +431,7 @@ class Orchestrator:
                WHERE kind IN ('video','document') ORDER BY update_id DESC LIMIT 20"""
         ).fetchall():
             caption = str(row["caption"] or "")
-            if row["update_id"] in analyzed_ids or not re.search(
-                r"(?i)\b(готов\w*|записал\w*|публику\w*)\b.*\b(reels|рилс\w*)\b|"
-                r"\b(reels|рилс\w*)\b.*\b(готов\w*|записал\w*|публику\w*)\b",
-                caption,
-            ):
+            if row["update_id"] in analyzed_ids or not self.is_ready_reels_caption(caption):
                 continue
             path = Path(row["local_path"])
             if not path.is_file() or path.suffix.lower() not in {".mp4", ".mov", ".m4v", ".webm"}:
@@ -451,6 +447,14 @@ class Orchestrator:
             )
             return 1
         return 0
+
+    @staticmethod
+    def is_ready_reels_caption(caption):
+        """Recognize Tata's finished clip without confusing explicit references with it."""
+        value = str(caption or "")
+        if re.search(r"(?i)\b(референс\w*|шаблон\w*|пример\w*|образец\w*|эскиз\w*)\b", value):
+            return False
+        return bool(re.search(r"(?i)\b(reels|reel|рилс\w*|ролик\w*)\b", value))
 
     def telegram_download(self, file_id, max_bytes=50 * 1024 * 1024):
         file_info = self.telegram_call("getFile", {"file_id": file_id})
@@ -987,11 +991,7 @@ class Orchestrator:
                             or Path(str(item.get("file_name") or "")).suffix.lower()
                             in {".mp4", ".mov", ".m4v", ".webm"}
                         )
-                        ready_reels = bool(is_video_file and re.search(
-                            r"(?i)\b(готов\w*|записал\w*|публику\w*)\b.*\b(reels|рилс\w*)\b|"
-                            r"\b(reels|рилс\w*)\b.*\b(готов\w*|записал\w*|публику\w*)\b",
-                            caption,
-                        ))
+                        ready_reels = bool(is_video_file and self.is_ready_reels_caption(caption))
                         if ready_reels:
                             analysis, latest = self.analyze_reels_video(
                                 saved, str(item.get("mime_type") or "video/mp4"), caption

@@ -458,7 +458,7 @@ READINESS TABLE SECRET""")
         app.db.execute(
             """INSERT INTO telegram_media
                (update_id,message_id,media_group_id,kind,telegram_file_id,local_path,caption,created_at)
-               VALUES(101,1,'','document','file',?,'Готовый Reels на сегодня','now')""",
+               VALUES(101,1,'','document','file',?,'Сегодняшний ролик','now')""",
             (str(video),),
         )
         with patch.object(
@@ -471,6 +471,13 @@ READINESS TABLE SECRET""")
             "SELECT payload_json FROM events WHERE type='reels.video_analyzed'"
         ).fetchone()
         self.assertEqual(json.loads(event[0])["telegram_update_id"], 101)
+
+    def test_reels_caption_classifier_excludes_visual_references(self):
+        app = self.app(); app.init()
+        self.assertTrue(app.is_ready_reels_caption("Сегодняшний ролик"))
+        self.assertTrue(app.is_ready_reels_caption("Готовый Reels на сегодня"))
+        self.assertFalse(app.is_ready_reels_caption("Шаблон обложки для Reels"))
+        self.assertFalse(app.is_ready_reels_caption("Пример ролика"))
 
     def test_text_approval_with_amendment_is_applied_before_visuals(self):
         app = self.app(); app.init()
