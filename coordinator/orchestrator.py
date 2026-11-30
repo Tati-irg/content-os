@@ -745,18 +745,20 @@ class Orchestrator:
     def resume_blocked_visuals(self):
         """One-time migration: retry quality-blocked visuals after renderer upgrades."""
         rows = self.db.execute(
-            "SELECT * FROM assets WHERE state='visual_files_missing' ORDER BY updated_at"
+            """SELECT * FROM assets
+               WHERE state IN ('visual_files_missing','waiting_gate2')
+               ORDER BY updated_at"""
         ).fetchall()
         resumed = 0
         for row in rows:
             payload = json.loads(row["input_json"])
-            if int(payload.get("visual_autoresume_version", 0)) >= 7:
+            if int(payload.get("visual_autoresume_version", 0)) >= 8:
                 continue
             asset, old_rev, new_rev = row["id"], row["revision"], row["revision"] + 1
-            payload["visual_autoresume_version"] = 7
+            payload["visual_autoresume_version"] = 8
             payload.pop("internal_visual_repair", None)
             payload.setdefault("system_notes", []).append(
-                "Повтори полный недельный визуал по готовому тексту. Перенеси все подготовленные автором слайды строго один к одному и в том же порядке: не объединяй и не сокращай их. Каждая карусель должна содержать 7–10 слайдов. Не придумывай смысл за автора."
+                "Повтори полный визуальный пакет сразу для всех семи дней. Для каждого дня обязательны основной визуал по формату плана и Stories. Перенеси подготовленные автором слайды строго один к одному: не объединяй, не сокращай и не придумывай смысл."
             )
             preserved = self.db.execute(
                 "SELECT stage,path,sha256 FROM artifacts WHERE asset_id=? AND revision=? AND status='current'",
@@ -882,7 +884,12 @@ class Orchestrator:
                 folder = workspace / f"v{rev}"
                 visual_error = ""
                 try:
-                    produce_visuals(content, folder)
+                    asset_input = json.loads(self.db.execute(
+                        "SELECT input_json FROM assets WHERE id=?", (asset,)
+                    ).fetchone()["input_json"])
+                    direct = asset_input.get("finding_route") == "direct_text"
+                    live = asset_input.get("content_kind") == "live_broadcast"
+                    produce_visuals(content, folder, require_week=not (direct or live))
                 except (ValueError, OSError, subprocess.SubprocessError) as exc:
                     visual_error = str(exc)
                 media_root = folder / "visual_files"
@@ -901,12 +908,13 @@ class Orchestrator:
                     structural_slide_error = bool(re.search(
                         r"must contain 7–10 meaningful slides; got [0-6]", visual_error
                     ))
-                    repair_limit = 3 if structural_slide_error else 1
+                    incomplete_week = "incomplete weekly visual package" in visual_error
+                    repair_limit = 3 if structural_slide_error or incomplete_week else 1
                     if repair_attempt < repair_limit:
                         new_rev = rev + 1
                         payload["internal_visual_repair"] = {
                             "attempt": repair_attempt + 1,
-                            "instruction": "Исправь только указанные рендером нарушения и пересобери полный недельный комплект. Для каждой карусели перенеси подготовленные автором блоки слайдов строго один к одному: не объединяй, не сокращай и не добавляй новый смысл. Должно получиться 7–10 слайдов. Текст не пересекается с лицом; лицо не затемнять.",
+                            "instruction": "Исправь только указанные рендером нарушения и пересобери полный недельный комплект для всех семи дней. Для каждого дня обязательны основной визуал и Stories. Авторские слайды перенеси один к одному, не объединяй и не добавляй смысл. Текст не пересекается с лицом; лицо не затемнять.",
                             "renderer_feedback": visual_error[-1600:],
                         }
                         preserved = self.db.execute(

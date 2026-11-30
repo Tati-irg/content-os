@@ -131,9 +131,35 @@ def validate_carousel_size(name: str, spec: dict) -> None:
         )
 
 
+def validate_weekly_package(payload: dict) -> None:
+    """A weekly production handoff must contain both main visual and Story for days 1–7."""
+    expected = set(range(1, 8))
+    visual_days = set()
+    story_days = set()
+    for item in payload.get("visual_specs") or []:
+        match = re.search(r"(?:^|-)day-?([1-7])(?:-|$)", str(item.get("name", "")), re.I)
+        if match:
+            visual_days.add(int(match.group(1)))
+    for item in payload.get("stories") or []:
+        match = re.search(r"(?:^|-)day-?([1-7])(?:-|$)", str(item.get("file", "")), re.I)
+        if match:
+            story_days.add(int(match.group(1)))
+    missing_visuals = sorted(expected - visual_days)
+    missing_stories = sorted(expected - story_days)
+    if missing_visuals or missing_stories:
+        raise ValueError(
+            "incomplete weekly visual package: "
+            f"missing main visuals for days {missing_visuals or 'none'}; "
+            f"missing Stories for days {missing_stories or 'none'}. "
+            "Create the complete package for all seven days in one response."
+        )
+
+
 def _produce_visuals(content: str, revision_folder: Path,
-                     catalog_path: Path = CATALOG) -> list[Path]:
+                     catalog_path: Path = CATALOG, require_week: bool = False) -> list[Path]:
     payload = parse_visual_payload(content)
+    if require_week:
+        validate_weekly_package(payload)
     catalog = load_catalog(catalog_path)
     output = revision_folder / "visual_files"
     photos = output / "_photos"
@@ -199,13 +225,13 @@ def _produce_visuals(content: str, revision_folder: Path,
 
 
 def produce_visuals(content: str, revision_folder: Path,
-                    catalog_path: Path = CATALOG) -> list[Path]:
+                    catalog_path: Path = CATALOG, require_week: bool = False) -> list[Path]:
     """Render all files atomically: a failed slide never leaves an approvable partial set."""
     output = revision_folder / "visual_files"
     if output.exists():
         shutil.rmtree(output)
     try:
-        return _produce_visuals(content, revision_folder, catalog_path)
+        return _produce_visuals(content, revision_folder, catalog_path, require_week)
     except Exception:
         shutil.rmtree(output, ignore_errors=True)
         raise

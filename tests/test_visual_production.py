@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from coordinator.visual_production import (
     apply_face_autofix, normalize_visual_spec, parse_visual_payload, produce_visuals,
-    validate_carousel_size,
+    validate_carousel_size, validate_weekly_package,
 )
 
 
@@ -84,6 +84,16 @@ class VisualProductionTest(unittest.TestCase):
 
     def test_single_reels_cover_is_not_treated_as_carousel(self):
         validate_carousel_size("day-1-reels-cover", {"slides": [{}]})
+
+    def test_weekly_package_requires_main_visual_and_story_for_every_day(self):
+        complete = {
+            "visual_specs": [{"name": f"day-{day}-cover", "spec": {}} for day in range(1, 8)],
+            "stories": [{"file": f"day-{day}-story"} for day in range(1, 8)],
+        }
+        validate_weekly_package(complete)
+        complete["stories"].pop()
+        with self.assertRaisesRegex(ValueError, r"missing Stories for days \[7\]"):
+            validate_weekly_package(complete)
 
 
 if __name__ == "__main__":
