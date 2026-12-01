@@ -3,6 +3,19 @@
     {
       "run_at": "2026-12-01T10:10:52.631173+00:00",
       "results": []
+    },
+    {
+      "run_at": "2026-12-01T18:38:03.192265+00:00",
+      "results": [
+        {
+          "slot": "ready-reels-342897132-v1-crosspost",
+          "networks": {
+            "tg": "OK message_id=913",
+            "fb": "OK video_id=2253422825386909"
+          },
+          "status": "DONE"
+        }
+      ]
     }
   ]
 }
