@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 
 def required(name):
@@ -71,10 +72,21 @@ def main():
     temporary = root / "config.json.tmp"
     temporary.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
     temporary.replace(config_path)
-    subprocess.run([
+    bridge = subprocess.Popen([
+        sys.executable, str(Path(__file__).with_name("director_bridge.py"))
+    ])
+    worker = subprocess.Popen([
         sys.executable, str(Path(__file__).with_name("orchestrator.py")),
         "--root", str(root), "--config", str(config_path), "serve", "--interval", "2"
-    ], check=True)
+    ])
+    while True:
+        if bridge.poll() is not None:
+            worker.terminate()
+            raise SystemExit(f"director bridge stopped: {bridge.returncode}")
+        if worker.poll() is not None:
+            bridge.terminate()
+            raise SystemExit(f"coordinator stopped: {worker.returncode}")
+        time.sleep(2)
 
 
 if __name__ == "__main__":

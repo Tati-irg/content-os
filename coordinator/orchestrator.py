@@ -20,6 +20,7 @@ import urllib.parse
 import urllib.request
 import uuid
 import re
+import secrets
 
 try:
     from visual_production import produce_visuals
@@ -111,6 +112,9 @@ class Orchestrator:
           thread_id INTEGER, topic TEXT NOT NULL, kind TEXT NOT NULL,
           text TEXT NOT NULL, local_path TEXT, status TEXT NOT NULL,
           metadata_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS director_exports(
+          token TEXT PRIMARY KEY, status TEXT NOT NULL, created_at TEXT NOT NULL,
+          expires_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
         """)
         self.event(None, None, "system.initialized", {"database": str(self.db_path)})
@@ -344,6 +348,24 @@ class Orchestrator:
         )
         return {"id": f"inbox-{update_id}", "revision": 0,
                 "state": "waiting_director", "update_id": int(update_id)}
+
+    def create_director_export(self):
+        """Create a private, time-limited link to the accumulated director inbox."""
+        public_url = os.environ.get("CONTENT_OS_PUBLIC_URL", "").strip().rstrip("/")
+        if not public_url:
+            domain = os.environ.get("RAILWAY_PUBLIC_DOMAIN", "").strip().strip("/")
+            if domain:
+                public_url = "https://" + domain
+        if not public_url:
+            raise ValueError("Защищённый мост ещё не получил публичный адрес Railway")
+        token = secrets.token_urlsafe(32)
+        created = datetime.now(timezone.utc)
+        expires = created + timedelta(hours=24)
+        self.db.execute(
+            "INSERT INTO director_exports(token,status,created_at,expires_at) VALUES(?,'active',?,?)",
+            (token, created.isoformat(), expires.isoformat()),
+        )
+        return f"{public_url}/director/{token}"
 
     def telegram_save_inbox_media(self, update_id, message, media, topic="research"):
         kind, item = media
@@ -1482,6 +1504,21 @@ class Orchestrator:
                 if re.search(r"(?i)\b(расходы|затраты|журнал расходов|сколько потрачено)\b", text_value):
                     status, reason = "handled", "usage_report"
                     reply_text = self.ai_usage_report(30)
+                elif topic == "research" and re.fullmatch(
+                    r"(?is)\s*(?:клав[а-я]*[,! ]*)?(?:подготовь|собери|дай)\s+"
+                    r"(?:мне\s+)?(?:выгрузку|пакет\s+входящих|входящие)\s*[.!]?\s*",
+                    text_value,
+                ):
+                    try:
+                        link = self.create_director_export()
+                        status, reason = "handled", "director_export"
+                        reply_text = (
+                            "🔐 Пакет входящих для Клавы готов. Ссылка действует 24 часа. "
+                            "Отправь её Клаве в чат:\n" + link
+                        )
+                    except ValueError as exc:
+                        status, reason = "rejected", "director_bridge_not_configured"
+                        reply_text = f"⚠️ {exc}"
                 else:
                     try:
                         response, routed = self.telegram_apply_topic_text(

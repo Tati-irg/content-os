@@ -47,6 +47,25 @@ class Telegram(unittest.TestCase):
 
     def app(self): return orchestrator.Orchestrator(self.root, self.config)
 
+    def test_director_export_link_is_private_and_expires(self):
+        app = self.app(); app.init()
+        with patch.dict(os.environ, {"RAILWAY_PUBLIC_DOMAIN": "content-os.example"}):
+            link = app.create_director_export()
+        self.assertTrue(link.startswith("https://content-os.example/director/"))
+        token = link.rsplit("/", 1)[-1]
+        row = app.db.execute(
+            "SELECT status,expires_at FROM director_exports WHERE token=?", (token,)
+        ).fetchone()
+        self.assertEqual(row["status"], "active")
+        self.assertGreater(orchestrator.datetime.fromisoformat(row["expires_at"]),
+                           orchestrator.datetime.now(orchestrator.timezone.utc))
+
+    def test_director_export_requires_public_domain(self):
+        app = self.app(); app.init()
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(ValueError, "публичный адрес"):
+                app.create_director_export()
+
     def test_exact_natural_release_queues_reels_once(self):
         app = self.app(); app.init()
         video = self.root / "ready.mp4"; video.write_bytes(b"video")
