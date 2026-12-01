@@ -61,10 +61,42 @@ class Handler(BaseHTTPRequestHandler):
                 # Never expose server filesystem paths.
                 item.pop("local_path", None)
                 items.append(item)
+            workflow_rows = db.execute(
+                """SELECT id,cycle_id,revision,state,input_json,created_at,updated_at
+                   FROM assets ORDER BY updated_at DESC LIMIT 20"""
+            ).fetchall()
+            workflows = []
+            for row in workflow_rows:
+                workflow = dict(row)
+                workflow["input"] = json.loads(workflow.pop("input_json") or "{}")
+                artifacts = db.execute(
+                    """SELECT stage,path,status,created_at FROM artifacts
+                       WHERE asset_id=? AND revision=?
+                         AND stage IN ('research','plan06','text07','factcheck08','text07_final')
+                       ORDER BY id""",
+                    (row["id"], row["revision"]),
+                ).fetchall()
+                readable = []
+                for artifact in artifacts:
+                    value = dict(artifact)
+                    path = Path(value.pop("path"))
+                    try:
+                        resolved = path.resolve()
+                        if ROOT.resolve() not in resolved.parents or not resolved.is_file():
+                            continue
+                        value["content"] = resolved.read_text(
+                            encoding="utf-8", errors="replace"
+                        )[:30000]
+                    except OSError:
+                        continue
+                    readable.append(value)
+                workflow["artifacts"] = readable
+                workflows.append(workflow)
             return self._json(200, {
                 "kind": "content_os_director_inbox",
                 "generated_at": datetime.now(timezone.utc).isoformat(),
                 "count": len(items), "items": items,
+                "workflow_count": len(workflows), "workflows": workflows,
             })
         finally:
             db.close()
