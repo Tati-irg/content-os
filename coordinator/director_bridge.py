@@ -12,7 +12,7 @@ import sqlite3
 
 
 ROOT = Path(os.environ.get("CONTENT_OS_STATE_DIR", "/data"))
-DB = ROOT / "content_os.db"
+DB = ROOT / "orchestrator.sqlite3"
 TOKEN_PATH = re.compile(r"^/director/([A-Za-z0-9_-]{32,100})$")
 
 
