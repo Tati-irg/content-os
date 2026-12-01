@@ -302,6 +302,10 @@ class Orchestrator:
             key = "reels_scripts"
             topics = self.config.get("telegram", {}).get("topics", {})
             return topics.get(key), key
+        if event.get("event") == "reading.card":
+            key = "reading"
+            topics = self.config.get("telegram", {}).get("topics", {})
+            return topics.get(key), key
         stage = event.get("stage") or event.get("gate")
         if stage == "gate_research":
             key = "research"
@@ -309,6 +313,15 @@ class Orchestrator:
             key = "decisions"
         elif stage in ("text07", "text07_final"):
             key = "text07"
+            asset = str(event.get("asset_id") or "")
+            if asset:
+                row = self.db.execute(
+                    "SELECT input_json FROM assets WHERE id=?", (asset,)
+                ).fetchone()
+                if row:
+                    payload = json.loads(row["input_json"])
+                    if payload.get("content_kind") == "urgent_reels":
+                        key = "reels_scripts"
         elif stage in ("audit", "package"):
             key = "publication/gates"
         else:
@@ -657,6 +670,30 @@ class Orchestrator:
         if not value:
             raise ValueError("Пустое сообщение")
         publication_topics = {"publication/gates", "publication", "publications", "release"}
+        if topic == "reels_scripts":
+            waiting = self.db.execute(
+                """SELECT * FROM assets WHERE state='waiting_gate_text'
+                   ORDER BY updated_at DESC"""
+            ).fetchall()
+            waiting = [row for row in waiting if json.loads(row["input_json"]).get(
+                "content_kind") == "urgent_reels"]
+            approve = bool(re.search(r"\b(утверждаю|одобряю|согласна|подходит)\b", value, re.I))
+            correction = bool(re.search(
+                r"\b(правк\w*|поправк\w*|измени\w*|передела\w*|замени\w*|убери\w*|"
+                r"сократи\w*|добав\w*|перепиши\w*)\b", value, re.I
+            ))
+            if waiting and (approve or correction):
+                current = waiting[0]
+                response = self.decide(
+                    current["id"], "gate_text", "approved" if approve and not correction else "rejected",
+                    f"{source}:{user_id}", value,
+                )
+                return response, "approve" if approve and not correction else "feedback"
+            asset = f"urgent-reels-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}-{update_id}"
+            response = self.submit_urgent_reels(
+                asset, value, source, update_id, message_id
+            )
+            return response, "urgent_reels"
         if topic == "research" and self.hybrid_director:
             response = self.save_editorial_inbox(
                 update_id, message_id,
@@ -799,6 +836,38 @@ class Orchestrator:
         response = self.decide(waiting[0]["id"], gate, "approved" if approve else "rejected",
                                f"{source}:{user_id}", value)
         return response, "approve" if approve else "feedback"
+
+    def submit_urgent_reels(self, asset, brief, source, update_id, message_id):
+        """Start only script -> science -> final script; never plan, visual or publish."""
+        self.init()
+        stamp = now()
+        workspace = self.root / "assets" / asset
+        workspace.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "brief": str(brief).strip(),
+            "source": source,
+            "telegram_update_id": int(update_id),
+            "message_id": message_id,
+            "content_kind": "urgent_reels",
+            "deliverable": "reels_script_only",
+            "finding_route": "direct_text",
+            "calendar_change_forbidden": True,
+            "visuals_forbidden": True,
+            "publication_forbidden": True,
+        }
+        self.db.execute(
+            """INSERT INTO assets
+               (id,cycle_id,state,factcheck_required,workspace,input_json,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?,?)""",
+            (asset, datetime.now(timezone.utc).strftime("C%Y-%m-%d"), "queued", 1,
+             str(workspace), json.dumps(payload, ensure_ascii=False), stamp, stamp),
+        )
+        self.enqueue(asset, 1, "text07")
+        self.event(asset, 1, "asset.submitted", {
+            "idempotency_key": f"telegram:{update_id}", "factcheck_required": True,
+            "content_kind": "urgent_reels",
+        })
+        return self.status(asset)
 
     def queue_ready_reels_publication(self, asset):
         """Atomically queue one authorized Reels package for the GitHub autopublisher."""
@@ -1024,6 +1093,16 @@ class Orchestrator:
             parts = ["🎙 <b>Готовый Reels проверен по фактической речи</b>"]
             for offset in range(0, len(analysis), 3300):
                 parts.append(html.escape(analysis[offset:offset + 3300]))
+        elif kind == "reading.card":
+            summary = str(event.get("summary") or "").strip()
+            parts = ["📚 <b>Источники и выводы проверки науки</b>"]
+            for offset in range(0, len(summary), 3300):
+                parts.append(html.escape(summary[offset:offset + 3300]))
+        elif kind == "urgent_reels.approved":
+            parts = [
+                "✅ <b>Сценарий Reels утверждён</b>\n"
+                "Материал завершён. План, визуалы и автопубликация не запускались."
+            ]
         elif kind == "stage.completed":
             stage = event.get("stage")
             content = ""
@@ -1087,7 +1166,18 @@ class Orchestrator:
                     blocks = [x.strip() for x in re.split(
                         r"(?=^\s*(?:#{1,4}\s*)?ДЕНЬ\s*\d+\b)", human, flags=re.MULTILINE | re.IGNORECASE
                     ) if x.strip()]
-                    parts = ["✅ <b>Финальные тексты после проверки науки</b>\nНиже — только готовая версия для твоего согласования."]
+                    asset_row = self.db.execute(
+                        "SELECT input_json FROM assets WHERE id=?", (asset,)
+                    ).fetchone()
+                    urgent = bool(asset_row and json.loads(asset_row["input_json"]).get(
+                        "content_kind") == "urgent_reels")
+                    parts = [
+                        ("🎬 <b>Срочный сценарий Reels готов</b>\n"
+                         "Твоя мысль отредактирована и проверена наукой. "
+                         "Напиши здесь правки или «Утверждаю».")
+                        if urgent else
+                        "✅ <b>Финальные тексты после проверки науки</b>\nНиже — только готовая версия для твоего согласования."
+                    ]
                     for block in blocks or [human.strip()]:
                         for offset in range(0, len(block), 3300):
                             parts.append(html.escape(block[offset:offset + 3300]))
@@ -1352,6 +1442,13 @@ class Orchestrator:
                             "✅ Голосовая мысль расшифрована и сохранена во входящие директора. "
                             "Производство пока не запускалось."
                         )
+                    elif routed == "urgent_reels":
+                        status, reason = "handled", "urgent_reels"
+                        reply_text = (
+                            "🎬 Голосовая мысль расшифрована. Запущен только короткий маршрут: "
+                            "сценарий → проверка науки → готовый текст. План, визуалы и публикация "
+                            "не запускаются."
+                        )
                     elif not reply_text:
                         reply_text = f"🎙 Голосовое принято и расшифровано:\n{transcript[:700]}"
                 except ValueError as exc:
@@ -1409,6 +1506,11 @@ class Orchestrator:
                             reply_text = (
                                 "✅ Сохранено во входящие директора. Пока ничего не добавлено "
                                 "в план и платное производство не запускалось."
+                            )
+                        elif routed == "urgent_reels":
+                            reply_text = (
+                                "🎬 Принято. Запущен только сценарий Reels с проверкой науки. "
+                                "План, визуалы и публикация не запускаются."
                             )
                     except ValueError as exc:
                         status, reason = "rejected", str(exc)
@@ -2085,6 +2187,14 @@ class Orchestrator:
             self.enqueue(asset, rev, next_stage)
             self.db.execute("UPDATE assets SET state=?,updated_at=? WHERE id=?", (f"{stage}_done", now(), asset))
             self.event(asset, rev, "stage.completed", {"stage": stage, "label": LABELS.get(stage, "[SYSTEM]"), "path": str(path), "sha256": digest, "internal_repair": internal_repair, "direct_text": direct_text, "conditional_approved": conditional_approved, "requires_plan_confirmation": bool(payload.get("research_plan_confirmation_required"))})
+            if stage == "factcheck08":
+                summary = content.split("ТЕХНИЧЕСКИЙ ОТЧЁТ", 1)[0].strip()
+                if "СВОДКА ДЛЯ ТАТЫ" in summary:
+                    summary = summary.split("СВОДКА ДЛЯ ТАТЫ", 1)[1].strip()
+                if summary:
+                    self.event(asset, rev, "reading.card", {
+                        "stage": "reading", "summary": summary[:12000],
+                    })
             return {"status": "done", "asset_id": asset, "stage": stage, "sha256": digest}
         except Exception as exc:
             error = str(exc)
@@ -2138,6 +2248,18 @@ class Orchestrator:
             if gate == "release":
                 # An authorization record, not a publishing side effect.
                 self.db.execute("UPDATE assets SET state='release_authorized',updated_at=? WHERE id=?", (now(), asset))
+            elif gate == "gate_text" and json.loads(row["input_json"]).get(
+                "content_kind"
+            ) == "urgent_reels":
+                # A self-published urgent Reels ends at the approved script.
+                # It must not silently start visuals or publication.
+                self.db.execute(
+                    "UPDATE assets SET state='urgent_reels_approved',updated_at=? WHERE id=?",
+                    (now(), asset),
+                )
+                self.event(asset, rev, "urgent_reels.approved", {
+                    "stage": "reels_scripts", "actor": actor,
+                })
             else:
                 self.enqueue(asset, rev, STAGES[STAGES.index(gate)+1])
                 self.db.execute("UPDATE assets SET state=?,updated_at=? WHERE id=?", (f"{gate}_approved", now(), asset))

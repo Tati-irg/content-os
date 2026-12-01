@@ -278,6 +278,56 @@ class Telegram(unittest.TestCase):
         item = app.db.execute("SELECT * FROM editorial_inbox WHERE update_id=302").fetchone()
         self.assertEqual(item["local_path"], str(saved))
 
+    def test_urgent_reels_uses_short_science_route_and_stops_before_visuals(self):
+        payload = json.loads(self.config.read_text())
+        payload["telegram"]["topics"]["reels_scripts"] = 19
+        self.config.write_text(json.dumps(payload))
+        app = self.app(); app.init()
+        response, route = app.telegram_apply_topic_text(
+            "reels_scripts",
+            "Хочу раскрыть своими словами, почему отдых не нужно заслуживать",
+            "42", 401, 88, "telegram_voice",
+        )
+        self.assertEqual(route, "urgent_reels")
+        result = app.run_until_blocked()
+        self.assertEqual(result["last"]["gate"], "gate_text")
+        stages = [row[0] for row in app.db.execute(
+            "SELECT stage FROM jobs WHERE asset_id=? ORDER BY id", (response["id"],)
+        ).fetchall()]
+        self.assertEqual(stages, ["text07", "factcheck08", "text07_final", "gate_text"])
+        final_event = app.db.execute(
+            """SELECT e.* FROM events e WHERE asset_id=? AND type='stage.completed'
+               AND json_extract(payload_json,'$.stage')='text07_final'""",
+            (response["id"],),
+        ).fetchone()
+        thread, key = app.telegram_topic({
+            "event": "stage.completed", "stage": "text07_final",
+            "asset_id": response["id"], "revision": 1,
+        })
+        self.assertIsNotNone(final_event)
+        self.assertEqual((thread, key), (19, "reels_scripts"))
+
+        approved, approval_route = app.telegram_apply_topic_text(
+            "reels_scripts", "Утверждаю", "42", 402, 89
+        )
+        self.assertEqual(approval_route, "approve")
+        self.assertEqual(approved["state"], "urgent_reels_approved")
+        self.assertIsNone(app.db.execute(
+            "SELECT 1 FROM jobs WHERE asset_id=? AND stage='visual09'", (response["id"],)
+        ).fetchone())
+        self.assertIsNone(app.db.execute(
+            "SELECT 1 FROM jobs WHERE asset_id=? AND stage='release'", (response["id"],)
+        ).fetchone())
+
+    def test_science_reading_card_routes_only_to_reading_topic(self):
+        payload = json.loads(self.config.read_text())
+        payload["telegram"]["topics"]["reading"] = 18
+        self.config.write_text(json.dumps(payload))
+        app = self.app(); app.init()
+        self.assertEqual(app.telegram_topic({
+            "event": "reading.card", "stage": "reading"
+        }), (18, "reading"))
+
     @patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "super-secret"}, clear=False)
     def test_human_plan_is_split_by_day_and_technical_appendix_is_hidden(self):
         with patch("urllib.request.urlopen", self.urlopen):
