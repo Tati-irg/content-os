@@ -19,6 +19,12 @@ def main():
         raise SystemExit("worker is locked; set CONTENT_OS_LIVE=YES only after the no-publish review")
 
     root = Path(os.environ.get("CONTENT_OS_STATE_DIR", "/data"))
+    # Stable Railway domain for the protected director bridge. The domain is
+    # public metadata; access to inbox data still requires a random 256-bit token.
+    os.environ.setdefault(
+        "CONTENT_OS_PUBLIC_URL",
+        "https://content-os-production-489f8ad1.up.railway.app",
+    )
     root.mkdir(parents=True, exist_ok=True)
     raw_commands = os.environ.get("CONTENT_OS_COMMANDS_JSON", "").strip()
     if raw_commands:
