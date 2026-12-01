@@ -234,6 +234,50 @@ class Telegram(unittest.TestCase):
         saved = json.loads((self.root / "telegram_topics.json").read_text())
         self.assertEqual(saved["reading"], 18)
 
+    def test_reels_recording_packet_uses_separate_scripts_topic(self):
+        payload = json.loads(self.config.read_text())
+        payload["telegram"]["topics"]["reels_scripts"] = 19
+        self.config.write_text(json.dumps(payload))
+        app = self.app(); app.init()
+        thread, key = app.telegram_topic({"event": "reels.recording_packet", "stage": "text07_final"})
+        self.assertEqual((thread, key), (19, "reels_scripts"))
+
+    def test_hybrid_research_text_waits_for_director_without_starting_workflow(self):
+        payload = json.loads(self.config.read_text())
+        payload["hybrid_director"] = True
+        self.config.write_text(json.dumps(payload))
+        app = self.app(); app.init()
+        response, route = app.telegram_apply_topic_text(
+            "research", "На следующую неделю. Текущую не менять", "42", 301, 77
+        )
+        self.assertEqual(route, "inbox")
+        self.assertEqual(response["state"], "waiting_director")
+        self.assertEqual(app.db.execute("SELECT COUNT(*) FROM assets").fetchone()[0], 0)
+        item = app.db.execute("SELECT * FROM editorial_inbox WHERE update_id=301").fetchone()
+        self.assertEqual(item["status"], "waiting_director")
+        self.assertIn("Текущую не менять", item["text"])
+        self.assertEqual(item["thread_id"], 11)
+
+    @patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "super-secret"}, clear=False)
+    def test_hybrid_research_attachment_is_saved_as_director_intake(self):
+        payload = json.loads(self.config.read_text())
+        payload["hybrid_director"] = True
+        self.config.write_text(json.dumps(payload))
+        update = {"update_id": 302, "message": {"message_id": 78,
+          "message_thread_id": 11, "chat": {"id": -1001}, "from": {"id": 42},
+          "caption": "Понравилась подача, не копировать",
+          "photo": [{"file_id": "photo-large"}]}}
+        app = self.app(); app.init()
+        saved = self.root / "intake" / "editorial" / "telegram-302.jpg"
+        with patch.object(app, "telegram_call", side_effect=[[update], {"message_id": 90}]), \
+             patch.object(app, "telegram_download", return_value=(b"image", ".jpg")):
+            result = app.telegram_poll_once()
+        self.assertEqual(result["updates"][0]["reason"], "editorial_inbox")
+        self.assertTrue(saved.is_file())
+        self.assertEqual(app.db.execute("SELECT COUNT(*) FROM assets").fetchone()[0], 0)
+        item = app.db.execute("SELECT * FROM editorial_inbox WHERE update_id=302").fetchone()
+        self.assertEqual(item["local_path"], str(saved))
+
     @patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "super-secret"}, clear=False)
     def test_human_plan_is_split_by_day_and_technical_appendix_is_hidden(self):
         with patch("urllib.request.urlopen", self.urlopen):

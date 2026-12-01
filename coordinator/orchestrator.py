@@ -106,6 +106,11 @@ class Orchestrator:
           status TEXT NOT NULL, commit_sha TEXT, result_json TEXT,
           created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
           PRIMARY KEY(asset_id,revision));
+        CREATE TABLE IF NOT EXISTS editorial_inbox(
+          update_id INTEGER PRIMARY KEY, message_id INTEGER NOT NULL,
+          thread_id INTEGER, topic TEXT NOT NULL, kind TEXT NOT NULL,
+          text TEXT NOT NULL, local_path TEXT, status TEXT NOT NULL,
+          metadata_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
         """)
         self.event(None, None, "system.initialized", {"database": str(self.db_path)})
@@ -197,6 +202,10 @@ class Orchestrator:
         return bool(os.environ.get("TELEGRAM_BOT_TOKEN") and self.telegram_chat_id)
 
     @property
+    def hybrid_director(self):
+        return bool(self.config.get("hybrid_director"))
+
+    @property
     def telegram_chat_id(self):
         return os.environ.get("TELEGRAM_CONTROL_CHAT_ID") or str(self.config.get("telegram", {}).get("control_chat_id", ""))
 
@@ -262,7 +271,7 @@ class Orchestrator:
             raise ValueError("Telegram не принял изображение")
         return result.get("result")
 
-    def ensure_telegram_topic(self, key: str, name: str):
+    def ensure_telegram_topic(self, key: str, name: str, intro: str = ""):
         """Create a missing forum topic once and persist its ID across Railway deploys."""
         telegram = self.config.setdefault("telegram", {})
         topics = telegram.setdefault("topics", {})
@@ -282,13 +291,17 @@ class Orchestrator:
             self.telegram_call("sendMessage", {
                 "chat_id": self.telegram_chat_id,
                 "message_thread_id": str(thread_id),
-                "text": "📚 Здесь будут материалы для личного чтения: книга или исследование, конкретные страницы, зачем читать и доступная ссылка.",
+                "text": intro or f"✅ Тема «{name}» готова.",
             })
         except ValueError:
             pass
         return thread_id
 
     def telegram_topic(self, event):
+        if event.get("event") == "reels.recording_packet":
+            key = "reels_scripts"
+            topics = self.config.get("telegram", {}).get("topics", {})
+            return topics.get(key), key
         stage = event.get("stage") or event.get("gate")
         if stage == "gate_research":
             key = "research"
@@ -302,6 +315,42 @@ class Orchestrator:
             key = stage or "publication/gates"
         topics = self.config.get("telegram", {}).get("topics", {})
         return topics.get(key), key
+
+    def save_editorial_inbox(self, update_id, message_id, thread_id, topic, kind,
+                              text="", local_path=None, metadata=None):
+        """Persist an exact Telegram intake item without starting production."""
+        stamp = now()
+        self.db.execute(
+            """INSERT OR IGNORE INTO editorial_inbox
+               (update_id,message_id,thread_id,topic,kind,text,local_path,status,
+                metadata_json,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?,'waiting_director',?,?,?)""",
+            (int(update_id), int(message_id or 0), thread_id, topic or "research", kind,
+             str(text or "").strip(), str(local_path) if local_path else None,
+             json.dumps(metadata or {}, ensure_ascii=False), stamp, stamp),
+        )
+        return {"id": f"inbox-{update_id}", "revision": 0,
+                "state": "waiting_director", "update_id": int(update_id)}
+
+    def telegram_save_inbox_media(self, update_id, message, media, topic="research"):
+        kind, item = media
+        file_id = item.get("file_id")
+        if not file_id:
+            raise ValueError("У файла нет идентификатора Telegram")
+        payload, remote_suffix = self.telegram_download(file_id, max_bytes=100 * 1024 * 1024)
+        original = Path(str(item.get("file_name") or "")).suffix.lower()
+        suffix = original or remote_suffix or (".jpg" if kind == "photo" else ".bin")
+        target_dir = self.root / "intake" / "editorial"
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / f"telegram-{update_id}{suffix}"
+        target.write_bytes(payload)
+        caption = str(message.get("caption") or "").strip()
+        return self.save_editorial_inbox(
+            update_id, message.get("message_id"), message.get("message_thread_id"),
+            topic, kind, caption, target,
+            {"file_name": item.get("file_name"), "mime_type": item.get("mime_type"),
+             "media_group_id": message.get("media_group_id"), "telegram_file_id": file_id},
+        )
 
     def telegram_transcribe_voice(self, voice):
         file_info = self.telegram_call("getFile", {"file_id": voice["file_id"]})
@@ -608,6 +657,15 @@ class Orchestrator:
         if not value:
             raise ValueError("Пустое сообщение")
         publication_topics = {"publication/gates", "publication", "publications", "release"}
+        if topic == "research" and self.hybrid_director:
+            response = self.save_editorial_inbox(
+                update_id, message_id,
+                self.config.get("telegram", {}).get("topics", {}).get("research"),
+                "research",
+                "voice" if source == "telegram_voice" else "text", value,
+                metadata={"source": source, "user_id": str(user_id)},
+            )
+            return response, "inbox"
         if topic in publication_topics and re.fullmatch(
             r"(?i)\s*утверждаю\s*[,;:\u2014-]?\s*публикуй[.!]?\s*", value
         ):
@@ -1208,7 +1266,32 @@ class Orchestrator:
                 reason = "unauthorized_user"
             elif photos or document or video:
                 visual_thread = topics.get("visual09")
-                if thread != visual_thread:
+                research_thread = topics.get("research")
+                if self.hybrid_director and thread == research_thread:
+                    try:
+                        if photos:
+                            media = ("photo", photos[-1])
+                        elif video:
+                            media = ("video", video)
+                        else:
+                            media = ("document", document)
+                        response = self.telegram_save_inbox_media(
+                            update_id, message, media, "research"
+                        )
+                        status, reason = "handled", "editorial_inbox"
+                        reply_text = (
+                            "✅ Сохранено во входящие директора. Материал не запустил "
+                            "производство и будет разобран вместе с Клавой."
+                        )
+                    except ValueError as exc:
+                        error = str(exc)
+                        if any(marker in error for marker in (
+                            "Telegram API", "Не удалось скачать файл", "Telegram не вернул файл",
+                        )):
+                            raise
+                        status, reason = "rejected", error
+                        reply_text = f"⚠️ Не удалось сохранить входящий материал: {exc}"
+                elif thread != visual_thread:
                     reason = "media_outside_visual_topic"
                     reply_text = "⚠️ Шаблоны и визуальные референсы пришли в другую ветку. Отправь их в «Визуал и видео»."
                 else:
@@ -1263,7 +1346,13 @@ class Orchestrator:
                         topic, transcript, user_id, update_id, message.get("message_id"), "telegram_voice"
                     )
                     status, reason = "handled", "new_voice" if routed in {"new", "new_case"} else "voice_feedback"
-                    if not reply_text:
+                    if routed == "inbox":
+                        status, reason = "handled", "editorial_inbox"
+                        reply_text = (
+                            "✅ Голосовая мысль расшифрована и сохранена во входящие директора. "
+                            "Производство пока не запускалось."
+                        )
+                    elif not reply_text:
                         reply_text = f"🎙 Голосовое принято и расшифровано:\n{transcript[:700]}"
                 except ValueError as exc:
                     status, reason = "rejected", str(exc)
@@ -1316,6 +1405,11 @@ class Orchestrator:
                         elif routed == "publish":
                             reply_text = ("🚀 Reels передан в автопубликацию. Видео, обложка и подпись "
                                           "отправлены одним пакетом; повторная публикация заблокирована.")
+                        elif routed == "inbox":
+                            reply_text = (
+                                "✅ Сохранено во входящие директора. Пока ничего не добавлено "
+                                "в план и платное производство не запускалось."
+                            )
                     except ValueError as exc:
                         status, reason = "rejected", str(exc)
                         reply_text = f"⚠️ Сообщение не применено: {exc}"
@@ -1356,9 +1450,18 @@ class Orchestrator:
 
     def serve(self, interval=2):
         try:
-            self.ensure_telegram_topic("reading", "Почитать")
+            self.ensure_telegram_topic(
+                "reading", "Почитать",
+                "📚 Здесь будут полезные источники после проверки науки: зачем читать, "
+                "тезисная выжимка, точные разделы или страницы и доступная ссылка.",
+            )
+            self.ensure_telegram_topic(
+                "reels_scripts", "Сценарии Reels",
+                "🎬 Здесь будут только утверждённые сценарии Reels для записи. "
+                "Карусели, подписи и технические сообщения сюда не отправляются.",
+            )
         except ValueError as exc:
-            print(f"Reading topic setup error: {exc}", file=sys.stderr, flush=True)
+            print(f"Telegram topic setup error: {exc}", file=sys.stderr, flush=True)
         self.resume_billing_paused_jobs()
         self.recover_interrupted_jobs()
         self.resume_blocked_visuals()

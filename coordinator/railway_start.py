@@ -63,6 +63,9 @@ def main():
     config = {
         "commands": commands,
         "telegram": telegram,
+        # Telegram is an inbox and review surface. Ordinary findings are kept
+        # for the director instead of starting an expensive production run.
+        "hybrid_director": True,
     }
     config_path = root / "config.json"
     temporary = root / "config.json.tmp"
