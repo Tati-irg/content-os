@@ -9,7 +9,7 @@ v2: видео (Reels в IG, видеопост в FB, sendVideo в TG, video-at
     после УСПЕШНОЙ публикации видео-исходники стираются из репозитория (D-49),
     чтобы не копился мусор. Картинки и манифест остаются в logs/done/.
 """
-import json, os, sys, time, urllib.request, urllib.parse, mimetypes, uuid
+import json, os, sys, time, urllib.request, urllib.parse, mimetypes, uuid, subprocess
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -22,6 +22,29 @@ VIDEO_EXT = {".mp4", ".mov", ".m4v", ".webm", ".3gp"}
 
 def is_video(p):
     return Path(str(p)).suffix.lower() in VIDEO_EXT
+
+def video_meta(path):
+    """Return Telegram's displayed dimensions, honoring phone rotation metadata."""
+    try:
+        result = subprocess.run([
+            "ffprobe", "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=width,height:stream_tags=rotate:stream_side_data=rotation:format=duration",
+            "-of", "json", str(path),
+        ], capture_output=True, text=True, check=True, timeout=30)
+        payload = json.loads(result.stdout)
+        stream = (payload.get("streams") or [{}])[0]
+        width, height = int(stream["width"]), int(stream["height"])
+        rotation = int(float((stream.get("tags") or {}).get("rotate") or 0))
+        for item in stream.get("side_data_list") or []:
+            if item.get("rotation") is not None:
+                rotation = int(float(item["rotation"]))
+        if abs(rotation) % 180 == 90:
+            width, height = height, width
+        duration = int(round(float((payload.get("format") or {}).get("duration") or 0)))
+        return {"width": str(width), "height": str(height),
+                **({"duration": str(duration)} if duration > 0 else {})}
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError, json.JSONDecodeError):
+        return {}
 
 def env(n): return (os.environ.get(n) or "").strip()
 
@@ -81,7 +104,9 @@ def pub_tg(text, media):
         r = http_json(api + "/sendMessage", data=json.dumps({"chat_id": chat, "text": text}).encode(),
                       headers={"Content-Type": "application/json"}, method="POST")
     elif len(media) == 1 and is_video(media[0]):  # боты TG: видео до 50 МБ
-        r = http_post_form(api + "/sendVideo", {"chat_id": chat, "caption": text}, {"video": media[0]})
+        fields = {"chat_id": chat, "caption": text, "supports_streaming": "true"}
+        fields.update(video_meta(media[0]))
+        r = http_post_form(api + "/sendVideo", fields, {"video": media[0]})
     elif len(media) == 1:
         r = http_post_form(api + "/sendPhoto", {"chat_id": chat, "caption": text}, {"photo": media[0]})
     else:
