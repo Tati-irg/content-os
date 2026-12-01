@@ -46,16 +46,17 @@ def queue_autopost(slot_id, video, cover, caption, gate2, token=None, repository
         raise ValueError("Не найден утверждённый ролик или его обложка")
     prefix = f"queue/{slot_id}"
     video_name, cover_name = "video" + video.suffix.lower(), "cover" + cover.suffix.lower()
+    shared = {"text": str(caption).strip(), "media": [video_name]}
     manifest = {
         "slot_id": slot_id,
         "publish_at": "2000-01-01T00:00:00+00:00",
         "approved": True,
         "gate2": gate2,
-        "networks": {"ig": {
-            "text": str(caption).strip(),
-            "media": [video_name],
-            "cover": cover_name,
-        }},
+        "networks": {
+            "ig": {**shared, "cover": cover_name},
+            "tg": dict(shared),
+            "fb": dict(shared),
+        },
     }
     ref = _call("GET", f"/repos/{repository}/git/ref/heads/main", token)
     parent = ref["object"]["sha"]

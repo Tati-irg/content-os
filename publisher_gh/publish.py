@@ -27,8 +27,11 @@ def env(n): return (os.environ.get(n) or "").strip()
 
 def rel(p):
     """Из локального пути достаём путь относительно корня репо (queue/...)."""
-    s = str(p); i = s.find("queue/")
-    return s[i:] if i >= 0 else s
+    try:
+        return Path(p).resolve().relative_to(ROOT.resolve()).as_posix()
+    except (OSError, ValueError):
+        s = str(p); i = s.find("queue/")
+        return s[i:] if i >= 0 else s
 
 def http_json(url, data=None, headers=None, method=None, raw=False):
     req = urllib.request.Request(url, data=data, method=method)
@@ -236,7 +239,11 @@ def main():
             entry["status"] = "DONE"
             # D-49: если всё вышло без ошибок — видео-исходники СТИРАЕМ (не храним мусор),
             # манифест и картинки уезжают в logs/done/ как обычно.
-            no_err = all(not str(v).startswith("ERROR") for v in entry["networks"].values())
+            # SKIP is not a successful delivery. Keep the package for a later
+            # retry when a channel is temporarily unavailable or unconfigured.
+            no_err = bool(entry["networks"]) and all(
+                str(v).startswith("OK") for v in entry["networks"].values()
+            )
             if not no_err:
                 entry["status"] = "ERROR: публикация не завершена; пакет оставлен для повтора"
                 log["results"].append(entry)

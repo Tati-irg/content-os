@@ -41,7 +41,44 @@ def main():
         if len(parts) != 3 or parts[0] != "queue":
             continue
         slot = parts[1]
-        if (DONE / slot / "manifest.json").is_file():
+        completed_manifest = DONE / slot / "manifest.json"
+        if completed_manifest.is_file():
+            completed = json.loads(completed_manifest.read_text(encoding="utf-8"))
+            existing_networks = completed.get("networks") or {}
+            missing = [name for name in ("tg", "fb") if name not in existing_networks]
+            supplement = DONE / f"{slot}-crosspost" / "manifest.json"
+            if missing and not supplement.is_file():
+                source = existing_networks.get("ig") or next(iter(existing_networks.values()), {})
+                video_paths = [p for p in paths if p.startswith(f"queue/{slot}/")
+                               and PurePosixPath(p).suffix.lower() in {".mp4", ".mov", ".m4v", ".webm"}]
+                if video_paths:
+                    # Keep the media under its original remote-relative path so
+                    # Meta can fetch the already committed video.  The
+                    # supplemental manifest lives separately to avoid replacing
+                    # the completed Instagram receipt.
+                    media_dir = QUEUE / slot
+                    media_dir.mkdir(parents=True, exist_ok=True)
+                    target_dir = QUEUE / f"{slot}-crosspost"
+                    target_dir.mkdir(parents=True, exist_ok=True)
+                    video_name = PurePosixPath(video_paths[0]).name
+                    download(video_paths[0], media_dir / video_name)
+                    crosspost = {
+                        "slot_id": f"{slot}-crosspost",
+                        "publish_at": "2000-01-01T00:00:00+00:00",
+                        "approved": True,
+                        "gate2": completed.get("gate2"),
+                        "networks": {
+                            name: {
+                                "text": str(source.get("text") or ""),
+                                "media": [f"../{slot}/{video_name}"],
+                            }
+                            for name in missing
+                        },
+                    }
+                    (target_dir / "manifest.json").write_text(
+                        json.dumps(crosspost, ensure_ascii=False, indent=2), encoding="utf-8"
+                    )
+                    synced += 1
             continue
         target_dir = QUEUE / slot
         target_dir.mkdir(parents=True, exist_ok=True)

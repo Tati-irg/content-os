@@ -39,6 +39,7 @@ class GithubRelease(unittest.TestCase):
                                         token="secret", repository="owner/repo")
             self.assertEqual(result["commit"], "commit")
             self.assertEqual(result["manifest"]["networks"]["ig"]["cover"], "cover.jpg")
+            self.assertEqual(set(result["manifest"]["networks"]), {"ig", "tg", "fb"})
             tree_body = call.call_args_list[5].args[3]
             paths = {item["path"] for item in tree_body["tree"]}
             self.assertEqual(paths, {"queue/slot-1/video.mp4", "queue/slot-1/cover.jpg",
