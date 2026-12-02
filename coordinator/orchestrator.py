@@ -1716,13 +1716,17 @@ class Orchestrator:
                 )
                 resumed += 1
                 continue
-            if int(payload.get("visual_autoresume_version", 0)) >= 15:
+            if int(payload.get("visual_autoresume_version", 0)) >= 16:
                 continue
             asset, old_rev, new_rev = row["id"], row["revision"], row["revision"] + 1
-            payload["visual_autoresume_version"] = 15
+            payload["visual_autoresume_version"] = 16
             payload.pop("internal_visual_repair", None)
             payload.setdefault("system_notes", []).append(
-                "Повтори полный визуальный пакет сразу для всех семи дней. Для каждого дня обязательны основной визуал по формату плана и Stories. Перенеси подготовленные автором слайды строго один к одному: не объединяй, не сокращай и не придумывай смысл."
+                "Пересобери неутверждённый пакет по актуальным правилам. Используй только "
+                "дневные блоки последнего финального текста; прошедшие и удалённые дни не "
+                "восстанавливай. Карусель не растягивай до фиксированного числа слайдов: "
+                "каждый внутренний слайд должен быть содержательным. Кейс без живой "
+                "драматургии и реальных сюжетных кадров готовым не считать."
             )
             preserved = self.db.execute(
                 "SELECT stage,path,sha256 FROM artifacts WHERE asset_id=? AND revision=? AND status='current'",
