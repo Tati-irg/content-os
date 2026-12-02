@@ -1,0 +1,517 @@
+#!/usr/bin/env python3
+"""Deterministic Content OS v2 domain core.
+
+This module deliberately has no Telegram, LLM or publisher side effects.  It
+owns identities, revisions, approvals and per-channel delivery state.  Adapters
+may translate human input, but they must address an explicit content item.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from contextlib import contextmanager
+import hashlib
+import json
+from pathlib import Path
+import re
+import sqlite3
+import uuid
+
+
+ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$")
+ITEM_STATES = {"draft", "text_review", "visual_review", "ready", "publishing", "published", "blocked", "cancelled"}
+CHANNEL_STATES = {"pending", "running", "retry", "succeeded", "failed", "cancelled"}
+
+
+def utcnow() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def canonical_json(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def digest_text(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def valid_id(value: str, label: str) -> str:
+    value = str(value).strip()
+    if not ID.fullmatch(value):
+        raise ValueError(f"invalid {label}")
+    return value
+
+
+@dataclass(frozen=True)
+class PublicationClaim:
+    publication_id: str
+    item_id: str
+    channel: str
+    attempt: int
+    payload: dict
+
+
+class CoreV2:
+    """SQLite-backed aggregate store with strict item and revision boundaries."""
+
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(self.path, isolation_level=None, timeout=30)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA foreign_keys=ON")
+        self.db.execute("PRAGMA journal_mode=WAL")
+
+    def close(self) -> None:
+        self.db.close()
+
+    @contextmanager
+    def transaction(self):
+        """Make aggregate updates atomic even though the connection autocommits."""
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+        except Exception:
+            self.db.execute("ROLLBACK")
+            raise
+        else:
+            self.db.execute("COMMIT")
+
+    def init(self) -> None:
+        self.db.executescript("""
+        CREATE TABLE IF NOT EXISTS weeks(
+          id TEXT PRIMARY KEY, starts_on TEXT NOT NULL, timezone TEXT NOT NULL,
+          status TEXT NOT NULL CHECK(status IN ('draft','active','closed','cancelled')),
+          created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS content_items(
+          id TEXT PRIMARY KEY, week_id TEXT REFERENCES weeks(id), slot_date TEXT NOT NULL,
+          position INTEGER NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL,
+          state TEXT NOT NULL CHECK(state IN
+            ('draft','text_review','visual_review','ready','publishing','published','blocked','cancelled')),
+          created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+          UNIQUE(week_id, slot_date, position));
+        CREATE TABLE IF NOT EXISTS text_revisions(
+          item_id TEXT NOT NULL REFERENCES content_items(id), revision INTEGER NOT NULL,
+          content TEXT NOT NULL, sha256 TEXT NOT NULL, source TEXT NOT NULL,
+          created_at TEXT NOT NULL, PRIMARY KEY(item_id,revision));
+        CREATE TABLE IF NOT EXISTS visual_revisions(
+          item_id TEXT NOT NULL REFERENCES content_items(id), revision INTEGER NOT NULL,
+          text_revision INTEGER NOT NULL, manifest_json TEXT NOT NULL, sha256 TEXT NOT NULL,
+          created_at TEXT NOT NULL, PRIMARY KEY(item_id,revision),
+          FOREIGN KEY(item_id,text_revision) REFERENCES text_revisions(item_id,revision));
+        CREATE TABLE IF NOT EXISTS approvals(
+          id TEXT PRIMARY KEY, item_id TEXT NOT NULL REFERENCES content_items(id),
+          scope TEXT NOT NULL CHECK(scope IN ('text','visual','release')),
+          text_revision INTEGER NOT NULL, visual_revision INTEGER,
+          decision TEXT NOT NULL CHECK(decision IN ('approved','rejected','revoked')),
+          actor TEXT NOT NULL, note TEXT NOT NULL, created_at TEXT NOT NULL,
+          UNIQUE(item_id,scope,text_revision,visual_revision));
+        CREATE UNIQUE INDEX IF NOT EXISTS approvals_exact_revision
+          ON approvals(item_id,scope,text_revision,COALESCE(visual_revision,-1));
+        CREATE TABLE IF NOT EXISTS publications(
+          id TEXT PRIMARY KEY, item_id TEXT NOT NULL REFERENCES content_items(id),
+          text_revision INTEGER NOT NULL, visual_revision INTEGER,
+          payload_json TEXT NOT NULL, payload_sha256 TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          FOREIGN KEY(item_id,text_revision) REFERENCES text_revisions(item_id,revision),
+          FOREIGN KEY(item_id,visual_revision) REFERENCES visual_revisions(item_id,revision),
+          UNIQUE(item_id,text_revision,visual_revision));
+        CREATE TABLE IF NOT EXISTS publication_channels(
+          publication_id TEXT NOT NULL REFERENCES publications(id), channel TEXT NOT NULL,
+          status TEXT NOT NULL CHECK(status IN
+            ('pending','running','retry','succeeded','failed','cancelled')),
+          attempts INTEGER NOT NULL DEFAULT 0, available_at TEXT NOT NULL,
+          lease_until TEXT, external_id TEXT, public_url TEXT, last_error TEXT,
+          updated_at TEXT NOT NULL, PRIMARY KEY(publication_id,channel));
+        CREATE INDEX IF NOT EXISTS publication_channels_due
+          ON publication_channels(status,available_at);
+        CREATE TABLE IF NOT EXISTS inbox_items(
+          id TEXT PRIMARY KEY, source TEXT NOT NULL, source_message_id TEXT NOT NULL,
+          kind TEXT NOT NULL, text TEXT NOT NULL, attachment_path TEXT,
+          status TEXT NOT NULL CHECK(status IN ('new','triaged','linked','archived')),
+          created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+          UNIQUE(source,source_message_id));
+        CREATE TABLE IF NOT EXISTS inbox_links(
+          inbox_id TEXT NOT NULL REFERENCES inbox_items(id),
+          item_id TEXT NOT NULL REFERENCES content_items(id), relation TEXT NOT NULL,
+          created_at TEXT NOT NULL, PRIMARY KEY(inbox_id,item_id,relation));
+        CREATE TABLE IF NOT EXISTS message_bindings(
+          transport TEXT NOT NULL, chat_id TEXT NOT NULL, message_id TEXT NOT NULL,
+          item_id TEXT NOT NULL REFERENCES content_items(id), card_kind TEXT NOT NULL,
+          text_revision INTEGER, visual_revision INTEGER, created_at TEXT NOT NULL,
+          PRIMARY KEY(transport,chat_id,message_id));
+        CREATE TABLE IF NOT EXISTS v2_events(
+          id INTEGER PRIMARY KEY AUTOINCREMENT, aggregate_type TEXT NOT NULL,
+          aggregate_id TEXT NOT NULL, event_type TEXT NOT NULL,
+          payload_json TEXT NOT NULL, created_at TEXT NOT NULL);
+        """)
+
+    def _event(self, aggregate_type: str, aggregate_id: str, event_type: str, payload: dict) -> None:
+        self.db.execute(
+            "INSERT INTO v2_events(aggregate_type,aggregate_id,event_type,payload_json,created_at) VALUES(?,?,?,?,?)",
+            (aggregate_type, aggregate_id, event_type, canonical_json(payload), utcnow()),
+        )
+
+    def create_week(self, week_id: str, starts_on: str, timezone_name: str = "Europe/Moscow") -> dict:
+        week_id = valid_id(week_id, "week_id")
+        stamp = utcnow()
+        self.db.execute(
+            "INSERT INTO weeks(id,starts_on,timezone,status,created_at,updated_at) VALUES(?,?,?,'draft',?,?)",
+            (week_id, starts_on, timezone_name, stamp, stamp),
+        )
+        self._event("week", week_id, "week.created", {"starts_on": starts_on, "timezone": timezone_name})
+        return self.week(week_id)
+
+    def week(self, week_id: str) -> dict:
+        row = self.db.execute("SELECT * FROM weeks WHERE id=?", (week_id,)).fetchone()
+        if not row:
+            raise ValueError("week not found")
+        result = dict(row)
+        result["items"] = [dict(x) for x in self.db.execute(
+            "SELECT * FROM content_items WHERE week_id=? ORDER BY slot_date,position", (week_id,)
+        )]
+        return result
+
+    def add_item(self, item_id: str, week_id: str, slot_date: str, position: int,
+                 kind: str, title: str) -> dict:
+        item_id, week_id = valid_id(item_id, "item_id"), valid_id(week_id, "week_id")
+        stamp = utcnow()
+        self.db.execute(
+            """INSERT INTO content_items(id,week_id,slot_date,position,kind,title,state,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,'draft',?,?)""",
+            (item_id, week_id, slot_date, int(position), kind.strip(), title.strip(), stamp, stamp),
+        )
+        self._event("item", item_id, "item.created", {"week_id": week_id, "slot_date": slot_date})
+        return self.item(item_id)
+
+    def item(self, item_id: str) -> dict:
+        row = self.db.execute("SELECT * FROM content_items WHERE id=?", (item_id,)).fetchone()
+        if not row:
+            raise ValueError("content item not found")
+        result = dict(row)
+        for table, key in (("text_revisions", "texts"), ("visual_revisions", "visuals"),
+                           ("approvals", "approvals")):
+            result[key] = [dict(x) for x in self.db.execute(
+                f"SELECT * FROM {table} WHERE item_id=? ORDER BY created_at", (item_id,)
+            )]
+        return result
+
+    def revise_text(self, item_id: str, content: str, source: str) -> dict:
+        valid_id(item_id, "item_id")
+        if not self.db.execute("SELECT 1 FROM content_items WHERE id=?", (item_id,)).fetchone():
+            raise ValueError("content item not found; explicit item_id is required")
+        content = content.strip()
+        if not content:
+            raise ValueError("text revision is empty")
+        with self.transaction():
+            revision = self.db.execute(
+                "SELECT COALESCE(MAX(revision),0)+1 FROM text_revisions WHERE item_id=?", (item_id,)
+            ).fetchone()[0]
+            stamp = utcnow()
+            sha = digest_text(content)
+            self.db.execute(
+                "INSERT INTO text_revisions VALUES(?,?,?,?,?,?)",
+                (item_id, revision, content, sha, source, stamp),
+            )
+            self.db.execute(
+                "UPDATE content_items SET state='text_review',updated_at=? WHERE id=?", (stamp, item_id)
+            )
+            self._event("item", item_id, "text.revised", {"revision": revision, "sha256": sha})
+        return {"item_id": item_id, "revision": revision, "sha256": sha}
+
+    def revise_visual(self, item_id: str, text_revision: int, manifest: dict) -> dict:
+        self._require_text(item_id, text_revision)
+        raw = canonical_json(manifest)
+        with self.transaction():
+            revision = self.db.execute(
+                "SELECT COALESCE(MAX(revision),0)+1 FROM visual_revisions WHERE item_id=?", (item_id,)
+            ).fetchone()[0]
+            stamp, sha = utcnow(), digest_text(raw)
+            self.db.execute(
+                "INSERT INTO visual_revisions VALUES(?,?,?,?,?,?)",
+                (item_id, revision, text_revision, raw, sha, stamp),
+            )
+            self.db.execute(
+                "UPDATE content_items SET state='visual_review',updated_at=? WHERE id=?", (stamp, item_id)
+            )
+            self._event("item", item_id, "visual.revised", {
+                "revision": revision, "text_revision": text_revision, "sha256": sha,
+            })
+        return {"item_id": item_id, "revision": revision, "text_revision": text_revision, "sha256": sha}
+
+    def approve(self, item_id: str, scope: str, text_revision: int, actor: str,
+                note: str = "", visual_revision: int | None = None) -> str:
+        if scope not in {"text", "visual", "release"}:
+            raise ValueError("invalid approval scope")
+        self._require_text(item_id, text_revision)
+        if scope in {"visual", "release"}:
+            self._require_visual(item_id, visual_revision, text_revision)
+        approval_id = "ap_" + uuid.uuid4().hex
+        self.db.execute(
+            """INSERT INTO approvals(id,item_id,scope,text_revision,visual_revision,decision,actor,note,created_at)
+               VALUES(?,?,?,?,?,'approved',?,?,?)""",
+            (approval_id, item_id, scope, text_revision, visual_revision, actor, note, utcnow()),
+        )
+        self._event("item", item_id, f"{scope}.approved", {
+            "approval_id": approval_id, "text_revision": text_revision,
+            "visual_revision": visual_revision, "actor": actor,
+        })
+        return approval_id
+
+    def reject(self, item_id: str, scope: str, text_revision: int, actor: str,
+               note: str, visual_revision: int | None = None) -> str:
+        """Record an exact rejection; never infer or rewrite a neighbouring item."""
+        if scope not in {"text", "visual", "release"}:
+            raise ValueError("invalid approval scope")
+        self._require_text(item_id, text_revision)
+        if scope in {"visual", "release"}:
+            self._require_visual(item_id, visual_revision, text_revision)
+        decision_id = "ap_" + uuid.uuid4().hex
+        self.db.execute(
+            """INSERT INTO approvals(id,item_id,scope,text_revision,visual_revision,decision,actor,note,created_at)
+               VALUES(?,?,?,?,?,'rejected',?,?,?)""",
+            (decision_id, item_id, scope, text_revision, visual_revision, actor, note, utcnow()),
+        )
+        self.db.execute(
+            "UPDATE content_items SET state='blocked',updated_at=? WHERE id=?", (utcnow(), item_id)
+        )
+        self._event("item", item_id, f"{scope}.rejected", {
+            "decision_id": decision_id, "text_revision": text_revision,
+            "visual_revision": visual_revision, "actor": actor, "note": note,
+        })
+        return decision_id
+
+    def set_item_state(self, item_id: str, state: str, reason: str) -> None:
+        """Explicit state transition for adapters; no implicit 'latest item' lookup."""
+        if state not in ITEM_STATES:
+            raise ValueError("invalid item state")
+        current = self.db.execute("SELECT state FROM content_items WHERE id=?", (item_id,)).fetchone()
+        if not current:
+            raise ValueError("content item not found")
+        allowed = {
+            "draft": {"text_review", "blocked", "cancelled"},
+            "text_review": {"text_review", "visual_review", "blocked", "cancelled"},
+            "visual_review": {"visual_review", "ready", "blocked", "cancelled"},
+            "ready": {"publishing", "text_review", "visual_review", "blocked", "cancelled"},
+            "publishing": {"published", "blocked", "cancelled"},
+            "blocked": {"text_review", "visual_review", "ready", "cancelled"},
+            "published": set(), "cancelled": set(),
+        }
+        if state != current["state"] and state not in allowed[current["state"]]:
+            raise ValueError(f"forbidden item transition {current['state']} -> {state}")
+        self.db.execute("UPDATE content_items SET state=?,updated_at=? WHERE id=?",
+                        (state, utcnow(), item_id))
+        self._event("item", item_id, "item.state_changed", {
+            "from": current["state"], "to": state, "reason": reason,
+        })
+
+    def queue_publication(self, publication_id: str, item_id: str, text_revision: int,
+                          visual_revision: int | None, channels: list[str], payload: dict,
+                          scheduled_for: str | None = None) -> dict:
+        publication_id = valid_id(publication_id, "publication_id")
+        if not channels or len(set(channels)) != len(channels):
+            raise ValueError("channels must be a non-empty unique list")
+        self._require_approval(item_id, "text", text_revision, None)
+        if visual_revision is not None:
+            self._require_visual(item_id, visual_revision, text_revision)
+            self._require_approval(item_id, "visual", text_revision, visual_revision)
+        self._require_approval(item_id, "release", text_revision, visual_revision)
+        raw, stamp = canonical_json(payload), utcnow()
+        due = scheduled_for or stamp
+        parsed_due = datetime.fromisoformat(due)
+        if parsed_due.tzinfo is None:
+            raise ValueError("scheduled_for must include an explicit timezone")
+        due = parsed_due.astimezone(timezone.utc).isoformat()
+        sha = digest_text(raw)
+        with self.transaction():
+            self.db.execute(
+                "INSERT INTO publications VALUES(?,?,?,?,?,?,?)",
+                (publication_id, item_id, text_revision, visual_revision, raw, sha, stamp),
+            )
+            for channel in channels:
+                self.db.execute(
+                    """INSERT INTO publication_channels
+                       (publication_id,channel,status,attempts,available_at,updated_at)
+                       VALUES(?,?,'pending',0,?,?)""",
+                    (publication_id, valid_id(channel, "channel"), due, stamp),
+                )
+            self.db.execute(
+                "UPDATE content_items SET state='publishing',updated_at=? WHERE id=?", (stamp, item_id)
+            )
+            self._event("publication", publication_id, "publication.queued", {
+                "item_id": item_id, "channels": channels, "payload_sha256": sha,
+            })
+        return self.publication(publication_id)
+
+    def due_channels(self, at: str | None = None, limit: int = 20) -> list[dict]:
+        """Return only due, non-successful channels; workers claim them separately."""
+        parsed = datetime.fromisoformat(at or utcnow())
+        if parsed.tzinfo is None:
+            raise ValueError("at must include an explicit timezone")
+        stamp = parsed.astimezone(timezone.utc).isoformat()
+        return [dict(row) for row in self.db.execute(
+            """SELECT pc.*,p.item_id,p.text_revision,p.visual_revision
+               FROM publication_channels pc JOIN publications p ON p.id=pc.publication_id
+               WHERE pc.status IN ('pending','retry') AND pc.available_at<=?
+               ORDER BY pc.available_at,pc.publication_id,pc.channel LIMIT ?""",
+            (stamp, int(limit)),
+        )]
+
+    def claim_channel(self, publication_id: str, channel: str) -> PublicationClaim | None:
+        row = self.db.execute(
+            """SELECT pc.*,p.item_id,p.payload_json FROM publication_channels pc
+               JOIN publications p ON p.id=pc.publication_id
+               WHERE pc.publication_id=? AND pc.channel=?""", (publication_id, channel)
+        ).fetchone()
+        if not row:
+            raise ValueError("publication channel not found")
+        if row["status"] == "succeeded":
+            return None
+        if row["status"] not in {"pending", "retry"}:
+            raise ValueError(f"publication channel is {row['status']}")
+        attempt = int(row["attempts"]) + 1
+        self.db.execute(
+            """UPDATE publication_channels SET status='running',attempts=?,updated_at=?
+               WHERE publication_id=? AND channel=?""",
+            (attempt, utcnow(), publication_id, channel),
+        )
+        return PublicationClaim(publication_id, row["item_id"], channel, attempt,
+                                json.loads(row["payload_json"]))
+
+    def finish_channel(self, publication_id: str, channel: str, succeeded: bool,
+                       external_id: str | None = None, public_url: str | None = None,
+                       error: str | None = None, retryable: bool = True) -> dict:
+        row = self.db.execute(
+            "SELECT * FROM publication_channels WHERE publication_id=? AND channel=?",
+            (publication_id, channel),
+        ).fetchone()
+        if not row:
+            raise ValueError("publication channel not found")
+        if row["status"] == "succeeded":
+            return dict(row)
+        if row["status"] != "running":
+            raise ValueError("publication channel was not claimed")
+        status = "succeeded" if succeeded else ("retry" if retryable else "failed")
+        stamp = utcnow()
+        self.db.execute(
+            """UPDATE publication_channels SET status=?,external_id=?,public_url=?,last_error=?,updated_at=?
+               WHERE publication_id=? AND channel=?""",
+            (status, external_id, public_url, None if succeeded else (error or "unknown error"),
+             stamp, publication_id, channel),
+        )
+        self._event("publication", publication_id, f"channel.{status}", {
+            "channel": channel, "external_id": external_id, "public_url": public_url,
+            "error": None if succeeded else error,
+        })
+        states = [x[0] for x in self.db.execute(
+            "SELECT status FROM publication_channels WHERE publication_id=?", (publication_id,)
+        )]
+        if states and all(x == "succeeded" for x in states):
+            item_id = self.db.execute(
+                "SELECT item_id FROM publications WHERE id=?", (publication_id,)
+            ).fetchone()[0]
+            self.db.execute(
+                "UPDATE content_items SET state='published',updated_at=? WHERE id=?", (stamp, item_id)
+            )
+            self._event("item", item_id, "item.published", {"publication_id": publication_id})
+        return dict(self.db.execute(
+            "SELECT * FROM publication_channels WHERE publication_id=? AND channel=?",
+            (publication_id, channel),
+        ).fetchone())
+
+    def publication(self, publication_id: str) -> dict:
+        row = self.db.execute("SELECT * FROM publications WHERE id=?", (publication_id,)).fetchone()
+        if not row:
+            raise ValueError("publication not found")
+        result = dict(row)
+        result["payload"] = json.loads(result.pop("payload_json"))
+        result["channels"] = [dict(x) for x in self.db.execute(
+            "SELECT * FROM publication_channels WHERE publication_id=? ORDER BY channel",
+            (publication_id,),
+        )]
+        return result
+
+    def save_inbox(self, inbox_id: str, source: str, source_message_id: str,
+                   kind: str, text: str = "", attachment_path: str | None = None) -> dict:
+        inbox_id = valid_id(inbox_id, "inbox_id")
+        stamp = utcnow()
+        self.db.execute(
+            """INSERT INTO inbox_items VALUES(?,?,?,?,?,?,'new',?,?)""",
+            (inbox_id, source, source_message_id, kind, text, attachment_path, stamp, stamp),
+        )
+        self._event("inbox", inbox_id, "inbox.saved", {"kind": kind, "has_attachment": bool(attachment_path)})
+        return dict(self.db.execute("SELECT * FROM inbox_items WHERE id=?", (inbox_id,)).fetchone())
+
+    def bind_message(self, transport: str, chat_id: str, message_id: str, item_id: str,
+                     card_kind: str, text_revision: int | None = None,
+                     visual_revision: int | None = None) -> None:
+        if not self.db.execute("SELECT 1 FROM content_items WHERE id=?", (item_id,)).fetchone():
+            raise ValueError("content item not found")
+        if text_revision is not None:
+            self._require_text(item_id, text_revision)
+        if visual_revision is not None:
+            self._require_visual(item_id, visual_revision, int(text_revision or 0))
+        self.db.execute(
+            "INSERT INTO message_bindings VALUES(?,?,?,?,?,?,?,?)",
+            (transport, str(chat_id), str(message_id), item_id, card_kind,
+             text_revision, visual_revision, utcnow()),
+        )
+
+    def resolve_reply(self, transport: str, chat_id: str, reply_to_message_id: str) -> dict:
+        row = self.db.execute(
+            """SELECT * FROM message_bindings
+               WHERE transport=? AND chat_id=? AND message_id=?""",
+            (transport, str(chat_id), str(reply_to_message_id)),
+        ).fetchone()
+        if not row:
+            raise ValueError("reply is not attached to a Content OS material card")
+        return dict(row)
+
+    def link_inbox(self, inbox_id: str, item_id: str, relation: str) -> None:
+        if not self.db.execute("SELECT 1 FROM content_items WHERE id=?", (item_id,)).fetchone():
+            raise ValueError("content item not found; inbox cannot be linked implicitly")
+        stamp = utcnow()
+        self.db.execute(
+            "INSERT INTO inbox_links VALUES(?,?,?,?)", (inbox_id, item_id, relation, stamp)
+        )
+        self.db.execute("UPDATE inbox_items SET status='linked',updated_at=? WHERE id=?", (stamp, inbox_id))
+        self._event("inbox", inbox_id, "inbox.linked", {"item_id": item_id, "relation": relation})
+
+    def _require_text(self, item_id: str, revision: int) -> sqlite3.Row:
+        row = self.db.execute(
+            "SELECT * FROM text_revisions WHERE item_id=? AND revision=?", (item_id, revision)
+        ).fetchone()
+        if not row:
+            raise ValueError("text revision does not belong to this item")
+        return row
+
+    def _require_visual(self, item_id: str, revision: int | None,
+                        text_revision: int) -> sqlite3.Row:
+        if revision is None:
+            raise ValueError("visual revision is required")
+        row = self.db.execute(
+            """SELECT * FROM visual_revisions
+               WHERE item_id=? AND revision=? AND text_revision=?""",
+            (item_id, revision, text_revision),
+        ).fetchone()
+        if not row:
+            raise ValueError("visual revision does not belong to this text revision")
+        return row
+
+    def _require_approval(self, item_id: str, scope: str, text_revision: int,
+                          visual_revision: int | None) -> sqlite3.Row:
+        if visual_revision is None:
+            row = self.db.execute(
+                """SELECT * FROM approvals WHERE item_id=? AND scope=? AND text_revision=?
+                   AND visual_revision IS NULL AND decision='approved' ORDER BY created_at DESC LIMIT 1""",
+                (item_id, scope, text_revision),
+            ).fetchone()
+        else:
+            row = self.db.execute(
+                """SELECT * FROM approvals WHERE item_id=? AND scope=? AND text_revision=?
+                   AND visual_revision=? AND decision='approved' ORDER BY created_at DESC LIMIT 1""",
+                (item_id, scope, text_revision, visual_revision),
+            ).fetchone()
+        if not row:
+            raise ValueError(f"exact {scope} approval is missing")
+        return row
