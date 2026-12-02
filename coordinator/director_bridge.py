@@ -14,6 +14,9 @@ import sqlite3
 ROOT = Path(os.environ.get("CONTENT_OS_STATE_DIR", "/data"))
 DB = ROOT / "orchestrator.sqlite3"
 TOKEN_PATH = re.compile(r"^/director/([A-Za-z0-9_-]{32,100})$")
+VISUAL_PATH = re.compile(
+    r"^/director/([A-Za-z0-9_-]{32,100})/visual/([A-Za-z0-9_-]{1,120})/(\d+)/(.+\.png)$"
+)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -32,20 +35,47 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/health":
             return self._json(200, {"ok": True})
-        match = TOKEN_PATH.fullmatch(self.path.split("?", 1)[0])
+        clean_path = self.path.split("?", 1)[0]
+        visual_match = VISUAL_PATH.fullmatch(clean_path)
+        match = TOKEN_PATH.fullmatch(clean_path)
+        token = visual_match.group(1) if visual_match else (match.group(1) if match else "")
         if not match or not DB.exists():
-            return self._json(404, {"error": "not_found"})
+            if not visual_match or not DB.exists():
+                return self._json(404, {"error": "not_found"})
         db = sqlite3.connect(DB, timeout=10)
         db.row_factory = sqlite3.Row
         try:
             export = db.execute(
                 "SELECT * FROM director_exports WHERE token=? AND status='active'",
-                (match.group(1),),
+                (token,),
             ).fetchone()
             if not export:
                 return self._json(404, {"error": "not_found"})
             if datetime.fromisoformat(export["expires_at"]) <= datetime.now(timezone.utc):
                 return self._json(410, {"error": "expired"})
+            if visual_match:
+                asset_id, revision, relative = (
+                    visual_match.group(2), int(visual_match.group(3)), visual_match.group(4)
+                )
+                row = db.execute(
+                    "SELECT workspace FROM assets WHERE id=? AND revision=?",
+                    (asset_id, revision),
+                ).fetchone()
+                if not row:
+                    return self._json(404, {"error": "not_found"})
+                root = (Path(row["workspace"]) / f"v{revision}" / "visual_files").resolve()
+                target = (root / relative).resolve()
+                if root not in target.parents or not target.is_file():
+                    return self._json(404, {"error": "not_found"})
+                body = target.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             rows = db.execute(
                 """SELECT update_id,message_id,thread_id,topic,kind,text,local_path,
                           status,metadata_json,created_at
@@ -72,7 +102,7 @@ class Handler(BaseHTTPRequestHandler):
                 artifacts = db.execute(
                     """SELECT stage,path,status,created_at FROM artifacts
                        WHERE asset_id=? AND revision=?
-                         AND stage IN ('research','plan06','text07','factcheck08','text07_final')
+                         AND stage IN ('research','plan06','text07','factcheck08','text07_final','visual09')
                        ORDER BY id""",
                     (row["id"], row["revision"]),
                 ).fetchall()
@@ -101,6 +131,19 @@ class Handler(BaseHTTPRequestHandler):
                        WHERE asset_id=? AND revision=? ORDER BY id DESC LIMIT 12""",
                     (row["id"], row["revision"]),
                 ).fetchall()]
+                visual_root = (Path(row["workspace"]) / f"v{row['revision']}" / "visual_files")
+                workflow["visual_files"] = []
+                if visual_root.is_dir():
+                    for image in sorted(visual_root.rglob("*.png")):
+                        relative = image.relative_to(visual_root).as_posix()
+                        workflow["visual_files"].append({
+                            "name": relative,
+                            "size": image.stat().st_size,
+                            "url": (
+                                f"/director/{token}/visual/{row['id']}/"
+                                f"{row['revision']}/{relative}"
+                            ),
+                        })
                 workflows.append(workflow)
             return self._json(200, {
                 "kind": "content_os_director_inbox",
