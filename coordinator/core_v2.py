@@ -376,7 +376,8 @@ class CoreV2:
             (stamp, int(limit)),
         )]
 
-    def claim_channel(self, publication_id: str, channel: str) -> PublicationClaim | None:
+    def claim_channel(self, publication_id: str, channel: str,
+                      lease_seconds: int = 300) -> PublicationClaim | None:
         row = self.db.execute(
             """SELECT pc.*,p.item_id,p.payload_json FROM publication_channels pc
                JOIN publications p ON p.id=pc.publication_id
@@ -389,10 +390,12 @@ class CoreV2:
         if row["status"] not in {"pending", "retry"}:
             raise ValueError(f"publication channel is {row['status']}")
         attempt = int(row["attempts"]) + 1
+        from datetime import timedelta
+        lease = (datetime.now(timezone.utc) + timedelta(seconds=int(lease_seconds))).isoformat()
         self.db.execute(
-            """UPDATE publication_channels SET status='running',attempts=?,updated_at=?
+            """UPDATE publication_channels SET status='running',attempts=?,lease_until=?,updated_at=?
                WHERE publication_id=? AND channel=?""",
-            (attempt, utcnow(), publication_id, channel),
+            (attempt, lease, utcnow(), publication_id, channel),
         )
         return PublicationClaim(publication_id, row["item_id"], channel, attempt,
                                 json.loads(row["payload_json"]))
@@ -413,7 +416,8 @@ class CoreV2:
         status = "succeeded" if succeeded else ("retry" if retryable else "failed")
         stamp = utcnow()
         self.db.execute(
-            """UPDATE publication_channels SET status=?,external_id=?,public_url=?,last_error=?,updated_at=?
+            """UPDATE publication_channels SET status=?,external_id=?,public_url=?,last_error=?,
+               lease_until=NULL,updated_at=?
                WHERE publication_id=? AND channel=?""",
             (status, external_id, public_url, None if succeeded else (error or "unknown error"),
              stamp, publication_id, channel),
@@ -433,6 +437,50 @@ class CoreV2:
                 "UPDATE content_items SET state='published',updated_at=? WHERE id=?", (stamp, item_id)
             )
             self._event("item", item_id, "item.published", {"publication_id": publication_id})
+        return dict(self.db.execute(
+            "SELECT * FROM publication_channels WHERE publication_id=? AND channel=?",
+            (publication_id, channel),
+        ).fetchone())
+
+    def recover_expired_channels(self, at: str | None = None) -> int:
+        parsed = datetime.fromisoformat(at or utcnow())
+        if parsed.tzinfo is None:
+            raise ValueError("at must include an explicit timezone")
+        stamp = parsed.astimezone(timezone.utc).isoformat()
+        rows = self.db.execute(
+            """SELECT publication_id,channel FROM publication_channels
+               WHERE status='running' AND (lease_until IS NULL OR lease_until<=?)""", (stamp,)
+        ).fetchall()
+        for row in rows:
+            self.db.execute(
+                """UPDATE publication_channels SET status='retry',lease_until=NULL,
+                   last_error='worker lease expired',updated_at=?
+                   WHERE publication_id=? AND channel=?""",
+                (stamp, row["publication_id"], row["channel"]),
+            )
+            self._event("publication", row["publication_id"], "channel.lease_expired",
+                        {"channel": row["channel"]})
+        return len(rows)
+
+    def finish_unconfigured_channel(self, publication_id: str, channel: str) -> dict:
+        """A missing adapter is a durable failure, never a silent SKIP."""
+        row = self.db.execute(
+            "SELECT * FROM publication_channels WHERE publication_id=? AND channel=?",
+            (publication_id, channel),
+        ).fetchone()
+        if not row:
+            raise ValueError("publication channel not found")
+        if row["status"] == "succeeded":
+            return dict(row)
+        self.db.execute(
+            """UPDATE publication_channels SET status='failed',
+               last_error='publisher adapter is not configured',lease_until=NULL,updated_at=?
+               WHERE publication_id=? AND channel=?""",
+            (utcnow(), publication_id, channel),
+        )
+        self._event("publication", publication_id, "channel.failed", {
+            "channel": channel, "error": "publisher adapter is not configured",
+        })
         return dict(self.db.execute(
             "SELECT * FROM publication_channels WHERE publication_id=? AND channel=?",
             (publication_id, channel),
