@@ -51,6 +51,20 @@ class VisualProductionTest(unittest.TestCase):
                 produce_visuals(payload, Path(tmp), Path(tmp) / "catalog.json")
             self.assertFalse((Path(tmp) / "visual_files").exists())
 
+    def test_case_requires_real_generated_scene_files(self):
+        payload = json.dumps({
+            "visual_specs": [{"name": "day-1-case", "spec": {
+                "template": "T02", "slides": [{"layout": "cover", "title": "x"}]
+            }}],
+            "case_scenes": [{"scene_id": "s1", "prompt": "description only"}],
+        })
+        with TemporaryDirectory() as tmp, self.assertRaisesRegex(
+            ValueError, "KLAVA_CHATGPT_IMAGE_HANDOFF"
+        ):
+            produce_visuals(
+                payload, Path(tmp), Path(tmp) / "catalog.json", require_case_scenes=True
+            )
+
     def test_face_autofix_moves_cover_and_removes_internal_photo(self):
         spec = {"slides": [
             {"layout": "cover", "photo": "p1", "title": "x"},
@@ -101,13 +115,14 @@ class VisualProductionTest(unittest.TestCase):
         self.assertEqual(slide["title_bottom"], 150)
         self.assertTrue(slide["hide_cover_nav"])
 
-    def test_carousel_requires_eight_to_ten_slides(self):
-        with self.assertRaisesRegex(ValueError, "7–10 meaningful slides"):
-            validate_carousel_size("day-1-carousel", {"slides": [{}] * 4})
+    def test_carousel_uses_content_driven_four_to_ten_slides(self):
+        with self.assertRaisesRegex(ValueError, "4–10 meaningful slides"):
+            validate_carousel_size("day-1-carousel", {"slides": [{}] * 3})
+        validate_carousel_size("day-1-carousel", {"slides": [{}] * 4})
+        validate_carousel_size("day-1-carousel", {"slides": [{}] * 5})
         validate_carousel_size("day-1-carousel", {"slides": [{}] * 7})
-        validate_carousel_size("day-1-carousel", {"slides": [{}] * 8})
         validate_carousel_size("day-1-carousel", {"slides": [{}] * 10})
-        with self.assertRaisesRegex(ValueError, "7–10 meaningful slides"):
+        with self.assertRaisesRegex(ValueError, "4–10 meaningful slides"):
             validate_carousel_size("day-1-carousel", {"slides": [{}] * 11})
 
     def test_single_reels_cover_is_not_treated_as_carousel(self):
@@ -147,6 +162,18 @@ class VisualProductionTest(unittest.TestCase):
         complete["stories"].pop()
         with self.assertRaisesRegex(ValueError, r"missing Stories for days \[7\]"):
             validate_weekly_package(complete)
+
+    def test_partial_week_requires_only_approved_day_blocks(self):
+        partial = {
+            "visual_specs": [
+                {"name": f"day-{day}-cover", "spec": {}} for day in range(2, 7)
+            ],
+            "stories": [{"file": f"day-{day}-story"} for day in range(2, 7)],
+        }
+        validate_weekly_package(partial, {2, 3, 4, 5, 6})
+        partial["stories"].pop()
+        with self.assertRaisesRegex(ValueError, r"missing Stories for days \[6\]"):
+            validate_weekly_package(partial, {2, 3, 4, 5, 6})
 
 
 if __name__ == "__main__":

@@ -155,14 +155,14 @@ def normalize_visual_spec(spec: dict) -> None:
 
 
 def validate_carousel_size(name: str, spec: dict) -> None:
-    """A full carousel has 7–10 slides; single Reels covers remain valid."""
+    """Use only as many slides as the material can substantively support."""
     if "carousel" not in name.lower():
         return
     count = len(spec.get("slides") or [])
-    if not 7 <= count <= 10:
+    if not 4 <= count <= 10:
         raise ValueError(
-            f"carousel {name} must contain 7–10 meaningful slides; got {count}. "
-            "Put the remaining detail into the publication caption."
+            f"carousel {name} must contain 4–10 meaningful slides; got {count}. "
+            "Do not add filler to reach a fixed count or omit substance to fit the limit."
         )
 
 
@@ -194,9 +194,9 @@ def validate_visual_copy(name: str, spec: dict) -> None:
             )
 
 
-def validate_weekly_package(payload: dict) -> None:
-    """A weekly production handoff must contain both main visual and Story for days 1–7."""
-    expected = set(range(1, 8))
+def validate_weekly_package(payload: dict, expected_days: set[int] | None = None) -> None:
+    """Require a main visual and Story only for currently approved day blocks."""
+    expected = set(expected_days or range(1, 8))
     visual_days = set()
     story_days = set()
     for item in payload.get("visual_specs") or []:
@@ -219,11 +219,36 @@ def validate_weekly_package(payload: dict) -> None:
 
 
 def _produce_visuals(content: str, revision_folder: Path,
-                     catalog_path: Path = CATALOG, require_week: bool = False) -> list[Path]:
+                     catalog_path: Path = CATALOG, require_week: bool = False,
+                     require_case_scenes: bool = False,
+                     expected_days: set[int] | None = None) -> list[Path]:
     payload = parse_visual_payload(content)
+    if require_case_scenes:
+        scenes = payload.get("case_scenes") or []
+        real_scene_files = []
+        for item in scenes:
+            value = str(item.get("generated_file") or "")
+            candidate = (revision_folder / value).resolve() if value else None
+            if (candidate and revision_folder.resolve() in candidate.parents
+                    and candidate.is_file()
+                    and candidate.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}):
+                real_scene_files.append(candidate)
+        if len(scenes) < 3 or len(real_scene_files) != len(scenes):
+            briefs = "; ".join(
+                f"{item.get('scene_id', index + 1)}: "
+                f"{str(item.get('prompt') or item.get('description') or '').strip()[:240]}"
+                for index, item in enumerate(scenes[:5])
+            )
+            raise ValueError(
+                "case visual package is incomplete: at least three separately generated "
+                "story-scene images are required; Tata's portrait and ordinary text slides "
+                "do not count. ROUTE: KLAVA_CHATGPT_IMAGE_HANDOFF. "
+                "Create these images with Klava in ChatGPT, then return the real files to "
+                f"Content OS. Scene brief: {briefs or 'the visual role did not provide scene prompts'}"
+            )
     synchronize_story_cover_photos(payload)
     if require_week:
-        validate_weekly_package(payload)
+        validate_weekly_package(payload, expected_days)
     catalog = load_catalog(catalog_path)
     output = revision_folder / "visual_files"
     photos = output / "_photos"
@@ -290,13 +315,18 @@ def _produce_visuals(content: str, revision_folder: Path,
 
 
 def produce_visuals(content: str, revision_folder: Path,
-                    catalog_path: Path = CATALOG, require_week: bool = False) -> list[Path]:
+                    catalog_path: Path = CATALOG, require_week: bool = False,
+                    require_case_scenes: bool = False,
+                    expected_days: set[int] | None = None) -> list[Path]:
     """Render all files atomically: a failed slide never leaves an approvable partial set."""
     output = revision_folder / "visual_files"
     if output.exists():
         shutil.rmtree(output)
     try:
-        return _produce_visuals(content, revision_folder, catalog_path, require_week)
+        return _produce_visuals(
+            content, revision_folder, catalog_path, require_week, require_case_scenes,
+            expected_days,
+        )
     except Exception:
         shutil.rmtree(output, ignore_errors=True)
         raise

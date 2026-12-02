@@ -1296,6 +1296,15 @@ class Orchestrator:
             reason = str(event.get("reason", ""))
             if "TEXT ON FACE" in reason:
                 detail = "Автоматическая проверка обнаружила текст на лице. Неудачные файлы удалены и на утверждение не отправлены."
+            elif "KLAVA_CHATGPT_IMAGE_HANDOFF" in reason:
+                scene_brief = reason.split("Scene brief:", 1)[-1].strip()[:1800]
+                detail = (
+                    "Кейс подготовлен к созданию сюжетных кадров, но реальные картинки ещё "
+                    "не созданы. Портрет Таты и текстовые слайды не подставлены вместо них.\n\n"
+                    "Следующий шаг: открыть чат с Клавой и написать «создай картинки к кейсу». "
+                    "Кадры будут созданы в ChatGPT без подключения Gemini.\n\n"
+                    f"Покадровое задание: {html.escape(scene_brief)}"
+                )
             else:
                 detail = "Визуальная ветка не создала полный комплект качественных изображений. Незавершённые файлы удалены и на утверждение не отправлены."
             parts = ["⚠️ <b>Визуал остановлен проверкой качества</b>\n" + detail]
@@ -1696,12 +1705,12 @@ class Orchestrator:
             blocked_reason = ""
             if blocked:
                 blocked_reason = str(json.loads(blocked["payload_json"]).get("reason", ""))
-            if re.search(r"must contain 7(?:–|-)10 meaningful slides; got [0-6]", blocked_reason):
+            if re.search(r"must contain (?:4|7)(?:–|-)10 meaningful slides; got [0-6]", blocked_reason):
                 self.return_to_text(
                     row["id"],
-                    "В одном или нескольких днях меньше семи смысловых слайдов. "
-                    "Раскрой каждый такой день до 7–10 слайдов уместным примером, "
-                    "динамикой, практической пользой, различением или выводом — без воды. "
+                    "В одном или нескольких днях нет даже двух полноценных смысловых слайдов. "
+                    "Пересобери материал компактно: не растягивай, но добавь недостающую "
+                    "конкретику и законченное раскрытие темы. "
                     f"Точная проверка: {blocked_reason[-900:]}",
                     "system:startup-recovery",
                 )
@@ -2104,7 +2113,30 @@ class Orchestrator:
                     ).fetchone()["input_json"])
                     direct = asset_input.get("finding_route") == "direct_text"
                     live = asset_input.get("content_kind") == "live_broadcast"
-                    produce_visuals(content, folder, require_week=not (direct or live))
+                    source_rows = self.db.execute(
+                        """SELECT path FROM artifacts
+                           WHERE asset_id=? AND revision=? AND status='current'
+                             AND stage IN ('plan06','text07','text07_final')""",
+                        (asset, rev),
+                    ).fetchall()
+                    source_text = "\n".join(
+                        Path(row["path"]).read_text(encoding="utf-8")
+                        for row in source_rows if Path(row["path"]).is_file()
+                    )
+                    case_required = bool(re.search(
+                        r"(?i)собирательн\w*\s+кейс|видеокейс|формат\s*:\s*(?:reels\s*)?\(?кейс",
+                        source_text,
+                    ))
+                    approved_days = {
+                        int(value) for value in re.findall(
+                            r"(?im)^\s*ДЕНЬ\s*[:№#-]?\s*([1-7])\b", source_text
+                        )
+                    }
+                    produce_visuals(
+                        content, folder, require_week=not (direct or live),
+                        require_case_scenes=case_required,
+                        expected_days=approved_days or None,
+                    )
                 except (ValueError, OSError, subprocess.SubprocessError) as exc:
                     visual_error = str(exc)
                 media_root = folder / "visual_files"
@@ -2121,10 +2153,11 @@ class Orchestrator:
                     previous_repair = payload.get("internal_visual_repair") or {}
                     repair_attempt = int(previous_repair.get("attempt", 0))
                     structural_slide_error = bool(re.search(
-                        r"must contain 7(?:–|-)10 meaningful slides; got [0-6]", visual_error
+                        r"must contain (?:4|7)(?:–|-)10 meaningful slides; got [0-6]", visual_error
                     ))
+                    sparse_copy_error = "slide is too sparse" in visual_error or "too sparse (" in visual_error
                     incomplete_week = "incomplete weekly visual package" in visual_error
-                    repair_limit = 1 if structural_slide_error else (3 if incomplete_week else 1)
+                    repair_limit = 0 if sparse_copy_error else (1 if structural_slide_error else (3 if incomplete_week else 1))
                     if repair_attempt < repair_limit:
                         new_rev = rev + 1
                         payload["internal_visual_repair"] = {
@@ -2155,13 +2188,12 @@ class Orchestrator:
                         self.enqueue(asset, new_rev, "visual09")
                         self.event(asset, new_rev, "visual.repairing", {"reason": "quality check"})
                         return {"status": "repairing", "asset_id": asset, "stage": "visual09"}
-                    if structural_slide_error:
+                    if structural_slide_error or sparse_copy_error:
                         note = (
-                            "Визуальная проверка обнаружила карусель короче 7 слайдов. "
-                            "Верни материал автору: сохрани тему и основные мысли, но раскрой "
-                            "указанный в ошибке день до 7–10 смысловых слайдов через уместный "
-                            "пример, динамику, практическую пользу, различение или вывод. "
-                            "Не добавляй воду и не поручай визуальной ветке придумывать содержание. "
+                            "Проверка обнаружила пустую или недораскрытую карусель. Верни материал "
+                            "автору: сохрани тему, объедини раздробленные мысли и сделай каждый "
+                            "оставшийся слайд содержательным, конкретным и законченным. Количество "
+                            "слайдов выбирай по смыслу; не раздувай материал до фиксированного числа. "
                             f"Точная ошибка: {visual_error[-700:]}"
                         )
                         self.return_to_text(asset, note, "system:visual-quality")
