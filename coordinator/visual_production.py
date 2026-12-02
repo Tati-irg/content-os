@@ -231,7 +231,7 @@ def _produce_visuals(content: str, revision_folder: Path,
             candidate = (revision_folder / value).resolve() if value else None
             if (candidate and revision_folder.resolve() in candidate.parents
                     and candidate.is_file()
-                    and candidate.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}):
+                    and candidate.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".gif"}):
                 real_scene_files.append(candidate)
         if len(scenes) < 3 or len(real_scene_files) != len(scenes):
             briefs = "; ".join(
@@ -265,6 +265,23 @@ def _produce_visuals(content: str, revision_folder: Path,
         download_image(file_id, catalog_path, photos / f"{file_id}_source{suffix}")
 
     made = []
+    if require_case_scenes:
+        scene_dir = output / "case-scenes"
+        scene_dir.mkdir(parents=True, exist_ok=True)
+        for index, source in enumerate(real_scene_files, 1):
+            if source.suffix.lower() == ".gif":
+                target = scene_dir / f"scene-{index:02d}.mp4"
+                run = subprocess.run([
+                    "ffmpeg", "-v", "error", "-y", "-i", str(source),
+                    "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p",
+                    "-movflags", "+faststart", str(target),
+                ], text=True, capture_output=True, timeout=180)
+                if run.returncode:
+                    raise ValueError("could not convert case GIF to MP4: " + run.stderr[-500:])
+            else:
+                target = scene_dir / f"scene-{index:02d}{source.suffix.lower()}"
+                shutil.copy2(source, target)
+            made.append(target)
     env = {**os.environ, "PHOTO_DIR": str(photos)}
     for item in payload["visual_specs"]:
         name = _safe_name(str(item.get("name", "")), "visual name")

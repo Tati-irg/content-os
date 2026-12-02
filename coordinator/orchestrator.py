@@ -2144,7 +2144,7 @@ class Orchestrator:
                     item for item in media_root.rglob("*")
                     if item.is_file()
                     and "_photos" not in item.parts
-                    and item.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".mp4"}
+                    and item.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4"}
                 ) if media_root.exists() else []
                 if not media_files:
                     self.db.execute("UPDATE jobs SET status='done',lease_owner=NULL,lease_until=NULL,updated_at=? WHERE id=?", (now(), job["id"]))
