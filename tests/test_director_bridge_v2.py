@@ -63,6 +63,20 @@ class DirectorBridgeV2Test(unittest.TestCase):
         finally:
             outside.unlink(missing_ok=True)
 
+    def test_temporary_media_grant_serves_only_storage_file(self):
+        future = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
+        file = self.root / "publish" / "video.mp4"; file.parent.mkdir(); file.write_bytes(b"video")
+        grant = self.core.issue_media_grant(str(file), "video/mp4", future)
+        path, content_type = self.service.granted_media(grant)
+        self.assertEqual((path, content_type), (file.resolve(), "video/mp4"))
+        outside = Path("/tmp/outside-media-v2.mp4"); outside.write_bytes(b"x")
+        try:
+            bad = self.core.issue_media_grant(str(outside), "video/mp4", future)
+            with self.assertRaisesRegex(ValueError, "unavailable"):
+                self.service.granted_media(bad)
+        finally:
+            outside.unlink(missing_ok=True)
+
 
 if __name__ == "__main__":
     unittest.main()

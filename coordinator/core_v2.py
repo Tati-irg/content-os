@@ -149,6 +149,10 @@ class CoreV2:
           token_hash TEXT PRIMARY KEY, label TEXT NOT NULL, scopes_json TEXT NOT NULL,
           status TEXT NOT NULL CHECK(status IN ('active','revoked')),
           created_at TEXT NOT NULL, expires_at TEXT);
+        CREATE TABLE IF NOT EXISTS media_grants(
+          token_hash TEXT PRIMARY KEY, file_path TEXT NOT NULL, content_type TEXT NOT NULL,
+          status TEXT NOT NULL CHECK(status IN ('active','revoked')),
+          created_at TEXT NOT NULL, expires_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS work_orders(
           id TEXT PRIMARY KEY, item_id TEXT NOT NULL REFERENCES content_items(id),
           stage TEXT NOT NULL, input_revision INTEGER,
@@ -564,6 +568,32 @@ class CoreV2:
     def revoke_director_token(self, token: str) -> None:
         self.db.execute("UPDATE director_tokens SET status='revoked' WHERE token_hash=?",
                         (digest_text(token),))
+
+    def issue_media_grant(self, file_path: str, content_type: str,
+                          expires_at: str) -> str:
+        parsed = datetime.fromisoformat(expires_at)
+        if parsed.tzinfo is None:
+            raise ValueError("media grant expiration must include timezone")
+        expires = parsed.astimezone(timezone.utc)
+        if expires <= datetime.now(timezone.utc):
+            raise ValueError("media grant expiration must be in the future")
+        raw = secrets.token_urlsafe(32)
+        self.db.execute(
+            "INSERT INTO media_grants VALUES(?,?,?,'active',?,?)",
+            (digest_text(raw), file_path, content_type, utcnow(), expires.isoformat()),
+        )
+        return raw
+
+    def resolve_media_grant(self, token: str) -> dict:
+        row = self.db.execute(
+            "SELECT * FROM media_grants WHERE token_hash=? AND status='active'",
+            (digest_text(token),),
+        ).fetchone()
+        if not row:
+            raise ValueError("media grant not found")
+        if datetime.fromisoformat(row["expires_at"]) <= datetime.now(timezone.utc):
+            raise ValueError("media grant expired")
+        return dict(row)
 
     def queue_work(self, work_id: str, item_id: str, stage: str, instruction: str,
                    context: dict, input_revision: int | None = None,

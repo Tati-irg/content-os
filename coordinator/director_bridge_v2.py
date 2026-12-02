@@ -18,6 +18,7 @@ except ModuleNotFoundError:
 
 INBOX_ATTACHMENT = re.compile(r"^/v2/inbox/([A-Za-z0-9_-]{1,96})/attachment$")
 INBOX_ITEM = re.compile(r"^/v2/inbox/([A-Za-z0-9_-]{1,96})$")
+MEDIA_GRANT = re.compile(r"^/v2/media/([A-Za-z0-9_-]{32,100})$")
 
 
 class DirectorServiceV2:
@@ -68,6 +69,13 @@ class DirectorServiceV2:
             "SELECT * FROM content_items ORDER BY slot_date,position"
         )]
 
+    def granted_media(self, grant: str) -> tuple[Path, str]:
+        row = self.core.resolve_media_grant(grant)
+        path = Path(row["file_path"]).resolve()
+        if self.storage not in path.parents or not path.is_file():
+            raise ValueError("granted media is unavailable")
+        return path, row["content_type"]
+
 
 def handler_for(service: DirectorServiceV2):
     class Handler(BaseHTTPRequestHandler):
@@ -101,6 +109,14 @@ def handler_for(service: DirectorServiceV2):
                     return self.json_response(200, {"items": service.list_inbox(self.token())})
                 if path == "/v2/items":
                     return self.json_response(200, {"items": service.list_items(self.token())})
+                media_match = MEDIA_GRANT.fullmatch(path)
+                if media_match:
+                    file, content_type = service.granted_media(media_match.group(1)); data = file.read_bytes()
+                    self.send_response(200); self.send_header("Content-Type", content_type)
+                    self.send_header("Cache-Control", "private, no-store")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
+                    return
                 match = INBOX_ATTACHMENT.fullmatch(path)
                 if match:
                     file = service.attachment(self.token(), match.group(1)); data = file.read_bytes()
