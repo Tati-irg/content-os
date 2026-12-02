@@ -534,7 +534,8 @@ class CoreV2:
         return dict(self.db.execute("SELECT * FROM inbox_items WHERE id=?", (inbox_id,)).fetchone())
 
     def issue_director_token(self, label: str, scopes: list[str], expires_at: str | None = None) -> str:
-        allowed = {"inbox:read", "inbox:write", "items:read", "items:write", "files:read"}
+        allowed = {"inbox:read", "inbox:write", "items:read", "items:write",
+                   "files:read", "release:write"}
         if not scopes or set(scopes) - allowed:
             raise ValueError("invalid director token scopes")
         if expires_at:

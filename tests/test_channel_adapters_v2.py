@@ -9,7 +9,9 @@ from coordinator.core_v2 import CoreV2
 
 class FakeTelegram:
     def call(self, method, payload): return {"message_id": 10}
-    def upload(self, method, fields, files): return {"message_id": 11}
+    def upload(self, method, fields, files):
+        self.upload_fields = fields
+        return {"message_id": 11}
 
 
 class FakeMeta:
@@ -18,6 +20,7 @@ class FakeMeta:
         self.posts.append((path, fields)); self.counter += 1
         if path.endswith("/media_publish"): return {"id": "ig-media"}
         if path.endswith("/videos"): return {"id": "fb-video"}
+        if path.endswith("/feed"): return {"id": "fb-carousel"}
         return {"id": f"container-{self.counter}", "post_id": "fb-post"}
     def get(self, path, **fields):
         if path.startswith("/container-"): return {"status_code": "FINISHED"}
@@ -41,9 +44,10 @@ class ChannelAdaptersV2Test(unittest.TestCase):
         self.assertNotIn("github", url)
 
     def test_telegram_upload_returns_message_receipt(self):
-        adapter = TelegramAdapter(FakeTelegram(), "chat")
+        api = FakeTelegram(); adapter = TelegramAdapter(api, "chat")
         receipt = adapter({"channels": {"telegram": {"text": "x", "media": [str(self.video)]}}}, "a")
         self.assertEqual(receipt.external_id, "11")
+        self.assertEqual(api.upload_fields["supports_streaming"], "true")
 
     def test_instagram_reel_is_verified_after_publish(self):
         meta = FakeMeta(); adapter = InstagramAdapter(meta, "ig", self.urls, wait_seconds=0)
@@ -56,6 +60,15 @@ class ChannelAdaptersV2Test(unittest.TestCase):
         receipt = FacebookAdapter(FakeMeta(), "page", self.urls)(
             {"channels": {"facebook": {"text": "x", "media": [str(self.video)]}}}, "a")
         self.assertEqual(receipt.external_id, "fb-video")
+
+    def test_facebook_image_carousel_is_verified(self):
+        first = self.root / "publish" / "one.png"; first.write_bytes(b"png")
+        second = self.root / "publish" / "two.png"; second.write_bytes(b"png")
+        api = FakeMeta()
+        receipt = FacebookAdapter(api, "page", self.urls)(
+            {"channels": {"facebook": {"text": "x", "media": [str(first), str(second)]}}}, "a")
+        self.assertTrue(receipt.verified)
+        self.assertTrue(any(path == "/page/feed" for path, _ in api.posts))
 
     def test_media_outside_storage_is_rejected(self):
         outside = Path("/tmp/outside-adapter-v2.mp4"); outside.write_bytes(b"x")

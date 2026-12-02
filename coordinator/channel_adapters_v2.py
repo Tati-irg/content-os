@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import mimetypes
 from pathlib import Path
+import subprocess
 import time
 import urllib.parse
 import urllib.request
@@ -59,7 +60,13 @@ class TelegramAdapter:
                 raise ValueError("Telegram media file is missing")
             method = "sendVideo" if media[0].suffix.lower() in {".mp4", ".mov", ".m4v"} else "sendPhoto"
             field = "video" if method == "sendVideo" else "photo"
-            result = self.api.upload(method, {"chat_id": self.chat_id, "caption": text}, {field: media[0]})
+            fields = {"chat_id": self.chat_id, "caption": text}
+            if method == "sendVideo":
+                fields["supports_streaming"] = "true"
+                dimensions = video_dimensions(media[0])
+                if dimensions:
+                    fields.update({"width": str(dimensions[0]), "height": str(dimensions[1])})
+            result = self.api.upload(method, fields, {field: media[0]})
         else:
             if any(not path.is_file() for path in media):
                 raise ValueError("Telegram album file is missing")
@@ -75,6 +82,20 @@ class TelegramAdapter:
         message_id = str((result or {}).get("message_id") or "")
         if not message_id: raise ValueError("Telegram returned no message receipt")
         return Receipt(message_id)
+
+
+def video_dimensions(path: Path) -> tuple[int, int] | None:
+    """Read display dimensions without transcoding or changing aspect ratio."""
+    try:
+        run = subprocess.run([
+            "ffprobe", "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x", str(path),
+        ], capture_output=True, text=True, timeout=15, check=False)
+        width, height = run.stdout.strip().split("x", 1)
+        parsed = int(width), int(height)
+        return parsed if min(parsed) > 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
 
 
 class TelegramHTTP:
@@ -179,14 +200,22 @@ class FacebookAdapter:
         spec = channel_payload(payload, "facebook")
         text = str(spec.get("text") or "")
         media = [str(x) for x in spec.get("media") or []]
-        if len(media) != 1:
-            raise ValueError("Facebook v2 adapter currently requires exactly one approved media file")
-        url = self.media_urls.create(media[0])
-        if Path(media[0]).suffix.lower() in {".mp4", ".mov", ".m4v"}:
-            result = self.api.post(f"/{self.page_id}/videos", file_url=url, description=text)
+        if not media:
+            raise ValueError("Facebook media is missing")
+        urls = [self.media_urls.create(value) for value in media]
+        if len(media) > 1:
+            if any(Path(value).suffix.lower() in {".mp4", ".mov", ".m4v"} for value in media):
+                raise ValueError("Facebook mixed/video carousel is not supported")
+            photo_ids = [str(self.api.post(f"/{self.page_id}/photos", url=url,
+                                           published="false")["id"]) for url in urls]
+            attached = json.dumps([{"media_fbid": value} for value in photo_ids])
+            result = self.api.post(f"/{self.page_id}/feed", message=text, attached_media=attached)
+            external_id = str(result.get("id") or "")
+        elif Path(media[0]).suffix.lower() in {".mp4", ".mov", ".m4v"}:
+            result = self.api.post(f"/{self.page_id}/videos", file_url=urls[0], description=text)
             external_id = str(result.get("id") or "")
         else:
-            result = self.api.post(f"/{self.page_id}/photos", url=url, caption=text, published="true")
+            result = self.api.post(f"/{self.page_id}/photos", url=urls[0], caption=text, published="true")
             external_id = str(result.get("post_id") or result.get("id") or "")
         if not external_id: raise ValueError("Facebook returned no publication receipt")
         verified = self.api.get(f"/{external_id}", fields="id,permalink_url")

@@ -19,6 +19,7 @@ except ModuleNotFoundError:
 INBOX_ATTACHMENT = re.compile(r"^/v2/inbox/([A-Za-z0-9_-]{1,96})/attachment$")
 INBOX_ITEM = re.compile(r"^/v2/inbox/([A-Za-z0-9_-]{1,96})$")
 MEDIA_GRANT = re.compile(r"^/v2/media/([A-Za-z0-9_-]{32,100})$")
+ACTION = "/v2/actions"
 
 
 class DirectorServiceV2:
@@ -76,6 +77,51 @@ class DirectorServiceV2:
             raise ValueError("granted media is unavailable")
         return path, row["content_type"]
 
+    def action(self, token: str, payload: dict) -> dict:
+        """Apply one explicit, item-scoped director command; never infer 'latest'."""
+        name = str(payload.get("action") or "")
+        if name == "create_week":
+            self.core.authorize_director(token, "items:write")
+            return self.core.create_week(str(payload["week_id"]), str(payload["starts_on"]),
+                                         str(payload.get("timezone") or "Europe/Moscow"))
+        if name == "create_item":
+            self.core.authorize_director(token, "items:write")
+            return self.core.add_item(str(payload["item_id"]), str(payload["week_id"]),
+                                      str(payload["slot_date"]), int(payload["position"]),
+                                      str(payload["kind"]), str(payload["title"]))
+        if name == "revise_text":
+            self.core.authorize_director(token, "items:write")
+            return self.core.revise_text(str(payload["item_id"]), str(payload["content"]),
+                                         str(payload.get("source") or "director"))
+        if name == "revise_visual":
+            self.core.authorize_director(token, "items:write")
+            manifest = payload.get("manifest")
+            if not isinstance(manifest, dict):
+                raise ValueError("visual manifest must be an object")
+            return self.core.revise_visual(str(payload["item_id"]), int(payload["text_revision"]),
+                                           manifest)
+        if name == "approve":
+            self.core.authorize_director(token, "release:write")
+            approval = self.core.approve(
+                str(payload["item_id"]), str(payload["scope"]), int(payload["text_revision"]),
+                str(payload.get("actor") or "Tata"), str(payload.get("note") or ""),
+                int(payload["visual_revision"]) if payload.get("visual_revision") is not None else None,
+            )
+            return {"approval_id": approval}
+        if name == "queue_publication":
+            self.core.authorize_director(token, "release:write")
+            channels = payload.get("channels")
+            contract = payload.get("payload")
+            if not isinstance(channels, list) or not isinstance(contract, dict):
+                raise ValueError("publication channels and payload are required")
+            return self.core.queue_publication(
+                str(payload["publication_id"]), str(payload["item_id"]),
+                int(payload["text_revision"]),
+                int(payload["visual_revision"]) if payload.get("visual_revision") is not None else None,
+                [str(x) for x in channels], contract, str(payload["scheduled_for"]),
+            )
+        raise ValueError("unsupported director action")
+
 
 def handler_for(service: DirectorServiceV2):
     class Handler(BaseHTTPRequestHandler):
@@ -132,6 +178,8 @@ def handler_for(service: DirectorServiceV2):
         def do_POST(self):
             path = urlparse(self.path).path
             try:
+                if path == ACTION:
+                    return self.json_response(200, service.action(self.token(), self.body()))
                 match = INBOX_ITEM.fullmatch(path)
                 if not match:
                     return self.json_response(404, {"error": "not_found"})
@@ -142,7 +190,7 @@ def handler_for(service: DirectorServiceV2):
                 else:
                     result = service.triage(self.token(), match.group(1), str(payload.get("action", "")))
                 self.json_response(200, result)
-            except (ValueError, json.JSONDecodeError) as exc:
+            except (ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
                 self.json_response(400, {"error": str(exc)})
 
         def log_message(self, fmt, *args):

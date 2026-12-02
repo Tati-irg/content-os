@@ -77,6 +77,25 @@ class DirectorBridgeV2Test(unittest.TestCase):
         finally:
             outside.unlink(missing_ok=True)
 
+    def test_director_actions_require_exact_item_and_release_scope(self):
+        write = self.core.issue_director_token("writer", ["items:write"])
+        release = self.core.issue_director_token("release", ["release:write"])
+        self.service.action(write, {"action": "create_week", "week_id": "w2",
+                                    "starts_on": "2026-12-07"})
+        self.service.action(write, {"action": "create_item", "item_id": "exact",
+            "week_id": "w2", "slot_date": "2026-12-07", "position": 1,
+            "kind": "reels", "title": "Exact"})
+        revision = self.service.action(write, {"action": "revise_text", "item_id": "exact",
+                                                "content": "one", "source": "Klava"})
+        with self.assertRaisesRegex(ValueError, "scope denied"):
+            self.service.action(write, {"action": "approve", "item_id": "exact",
+                                        "scope": "text", "text_revision": revision["revision"]})
+        result = self.service.action(release, {"action": "approve", "item_id": "exact",
+                                               "scope": "text", "text_revision": revision["revision"]})
+        self.assertTrue(result["approval_id"].startswith("ap_"))
+        with self.assertRaises((KeyError, ValueError)):
+            self.service.action(write, {"action": "revise_text", "content": "ambiguous"})
+
 
 if __name__ == "__main__":
     unittest.main()
