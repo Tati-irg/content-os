@@ -92,7 +92,7 @@ class Handler(BaseHTTPRequestHandler):
                 item.pop("local_path", None)
                 items.append(item)
             workflow_rows = db.execute(
-                """SELECT id,cycle_id,revision,state,input_json,created_at,updated_at
+                """SELECT id,cycle_id,revision,state,input_json,workspace,created_at,updated_at
                    FROM assets ORDER BY updated_at DESC LIMIT 20"""
             ).fetchall()
             workflows = []
