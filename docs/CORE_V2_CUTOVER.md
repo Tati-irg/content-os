@@ -22,8 +22,10 @@ Required v2-only variables:
 - `TELEGRAM_PUBLISH_CHAT_ID=<destination channel, not the review group>`
 - `META_ACCESS_TOKEN`, `INSTAGRAM_USER_ID`, `FACEBOOK_PAGE_ID`
 
-Existing `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CONTROL_CHAT_ID` and
-`TELEGRAM_ALLOWED_USER_IDS` are reused for intake.
+Existing `TELEGRAM_BOT_TOKEN` and `CONTENT_OS_TELEGRAM_CONFIG_JSON` are reused
+for intake. Separate `TELEGRAM_CONTROL_CHAT_ID` and `TELEGRAM_ALLOWED_USER_IDS`
+remain supported but are not required when the JSON configuration contains
+both values.
 
 ## Sandbox drill
 

@@ -16,8 +16,6 @@ except ModuleNotFoundError:
 
 REQUIRED_SHADOW = (
     "TELEGRAM_BOT_TOKEN",
-    "TELEGRAM_CONTROL_CHAT_ID",
-    "TELEGRAM_ALLOWED_USER_IDS",
 )
 REQUIRED_PUBLISH = (
     "META_ACCESS_TOKEN",
@@ -71,6 +69,19 @@ def build_report(root: Path, environ: dict[str, str] | None = None) -> dict:
     for name in REQUIRED_SHADOW:
         add(f"env:{name}", bool(str(env.get(name, "")).strip()),
             "configured" if str(env.get(name, "")).strip() else "missing")
+    telegram_configured = bool(str(env.get("TELEGRAM_CONTROL_CHAT_ID", "")).strip()) and bool(
+        str(env.get("TELEGRAM_ALLOWED_USER_IDS", "")).strip()
+    )
+    if not telegram_configured and str(env.get("CONTENT_OS_TELEGRAM_CONFIG_JSON", "")).strip():
+        try:
+            telegram = json.loads(str(env["CONTENT_OS_TELEGRAM_CONFIG_JSON"]))
+            telegram_configured = bool(telegram.get("control_chat_id")) and bool(
+                telegram.get("allowed_user_ids")
+            )
+        except (ValueError, TypeError):
+            telegram_configured = False
+    add("telegram_control", telegram_configured,
+        "configured" if telegram_configured else "missing or invalid")
     for name in REQUIRED_PUBLISH:
         value = str(env.get(name, "")).strip()
         valid = bool(value)
@@ -80,7 +91,7 @@ def build_report(root: Path, environ: dict[str, str] | None = None) -> dict:
 
     shadow_names = {"state_storage", "database", "release_guard"} | {
         f"env:{name}" for name in REQUIRED_SHADOW
-    }
+    } | {"telegram_control"}
     shadow_ready = all(c["ok"] for c in checks if c["name"] in shadow_names)
     publish_ready = shadow_ready and all(c["ok"] for c in checks)
     return {

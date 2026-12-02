@@ -160,8 +160,17 @@ class TelegramRuntimeV2:
 
 
 def from_environment(core: CoreV2, storage: Path) -> TelegramRuntimeV2:
-    users = {value.strip() for value in os.environ["TELEGRAM_ALLOWED_USER_IDS"].split(",") if value.strip()}
+    config = {}
+    if os.environ.get("CONTENT_OS_TELEGRAM_CONFIG_JSON", "").strip():
+        config = json.loads(os.environ["CONTENT_OS_TELEGRAM_CONFIG_JSON"])
+    chat_id = os.environ.get("TELEGRAM_CONTROL_CHAT_ID") or config.get("control_chat_id")
+    raw_users = os.environ.get("TELEGRAM_ALLOWED_USER_IDS", "")
+    configured_users = config.get("allowed_user_ids") or []
+    users = {value.strip() for value in raw_users.split(",") if value.strip()}
+    users.update(str(value) for value in configured_users)
+    if not chat_id or not users:
+        raise ValueError("Telegram control chat and allowed users are missing")
     return TelegramRuntimeV2(
         core, TelegramAPI(os.environ["TELEGRAM_BOT_TOKEN"]), storage,
-        os.environ["TELEGRAM_CONTROL_CHAT_ID"], users,
+        str(chat_id), users,
     )

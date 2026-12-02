@@ -17,8 +17,8 @@ class ReadinessV2Test(unittest.TestCase):
         secret = "super-secret-token"
         env = {
             "TELEGRAM_BOT_TOKEN": secret,
-            "TELEGRAM_CONTROL_CHAT_ID": "-1001",
-            "TELEGRAM_ALLOWED_USER_IDS": "42",
+            "CONTENT_OS_TELEGRAM_CONFIG_JSON":
+                '{"control_chat_id":"-1001","allowed_user_ids":[42]}',
         }
         report = build_report(self.root, env)
         self.assertTrue(report["shadow_ready"])
