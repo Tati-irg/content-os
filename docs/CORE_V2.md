@@ -26,6 +26,18 @@ Railway worker until a staged migration and an explicit production cutover.
 - `tests/test_core_v2.py`: isolation, approvals and per-channel retry tests.
 - `tests/test_migrate_v2.py`: no-mutation migration test.
 
+The read-only readiness command never calls Telegram or Meta and never prints
+secret values:
+
+```bash
+python3 coordinator/readiness_v2.py
+```
+
+`shadow_ready` means intake can be exercised in an isolated deployment.
+`publish_config_ready` only means the required configuration is present; it is
+not proof that external credentials work. `live_cutover_authorized` is reported
+separately so an environment variable can never silently bypass readiness.
+
 ## Staged cutover
 
 1. Build and test the v2 domain core (current stage).
