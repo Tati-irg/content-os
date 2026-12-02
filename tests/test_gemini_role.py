@@ -60,6 +60,18 @@ class GeminiRole(unittest.TestCase):
         )
         self.assertIn("CASE-STYLE-01", decisions)
 
+    def test_living_voice_rules_are_permanent(self):
+        profile = (gemini_role.ROOT / "docs" / "content-os" / "VOICE_PROFILE.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("Сначала живой человек", profile)
+        self.assertIn("любого психолога", profile)
+
+        decisions = (gemini_role.ROOT / "docs" / "content-os" / "DECISIONS.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("LIVING-VOICE-01", decisions)
+
 
 if __name__ == "__main__":
     unittest.main()
