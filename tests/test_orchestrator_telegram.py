@@ -66,6 +66,27 @@ class Telegram(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "публичный адрес"):
                 app.create_director_export()
 
+    def test_weekly_text_topic_does_not_approve_urgent_reels(self):
+        app = self.app(); app.init()
+        stamp = orchestrator.now()
+        for asset, kind, updated in (
+            ("weekly", None, "2026-12-01T10:00:00+00:00"),
+            ("urgent", "urgent_reels", "2026-12-01T11:00:00+00:00"),
+        ):
+            app.db.execute(
+                """INSERT INTO assets
+                   (id,cycle_id,state,factcheck_required,workspace,input_json,created_at,updated_at)
+                   VALUES(?,?,'waiting_gate_text',0,?,?,?,?)""",
+                (asset, "cycle", str(self.root / asset),
+                 json.dumps({"content_kind": kind}), stamp, updated),
+            )
+        with patch.object(app, "decide", return_value={"id": "weekly"}) as decide:
+            result, route = app.telegram_apply_topic_text(
+                "text07", "Утверждаю", "42", 901, 902
+            )
+        self.assertEqual(route, "approve")
+        self.assertEqual(decide.call_args.args[0], "weekly")
+
     def test_exact_natural_release_queues_reels_once(self):
         app = self.app(); app.init()
         video = self.root / "ready.mp4"; video.write_bytes(b"video")

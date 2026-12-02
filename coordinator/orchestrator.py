@@ -831,8 +831,14 @@ class Orchestrator:
                 "SELECT * FROM assets WHERE state LIKE 'waiting_%' ORDER BY updated_at DESC"
             ).fetchall()
         elif gate:
-            waiting = self.db.execute("SELECT * FROM assets WHERE state=? ORDER BY updated_at DESC LIMIT 1",
-                                      (f"waiting_{gate}",)).fetchall()
+            waiting = self.db.execute(
+                "SELECT * FROM assets WHERE state=? ORDER BY updated_at DESC",
+                (f"waiting_{gate}",),
+            ).fetchall()
+            if topic == "text07":
+                waiting = [row for row in waiting if json.loads(row["input_json"]).get(
+                    "content_kind") != "urgent_reels"]
+            waiting = waiting[:1]
         else:
             raise ValueError("Эта ветка пока не принимает рабочие сообщения")
         if not waiting and gate:
