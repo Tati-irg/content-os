@@ -1299,10 +1299,9 @@ class Orchestrator:
             elif "KLAVA_CHATGPT_IMAGE_HANDOFF" in reason:
                 scene_brief = reason.split("Scene brief:", 1)[-1].strip()[:1800]
                 detail = (
-                    "Кейс подготовлен к созданию сюжетных кадров, но реальные картинки ещё "
-                    "не созданы. Портрет Таты и текстовые слайды не подставлены вместо них.\n\n"
-                    "Следующий шаг: открыть чат с Клавой и написать «создай картинки к кейсу». "
-                    "Кадры будут созданы в ChatGPT без подключения Gemini.\n\n"
+                    "ДЕЙСТВИЕ: открой чат с Клавой и напиши «создай картинки к кейсу».\n\n"
+                    "Текст кейса и покадровка готовы. Реальные картинки ещё не созданы; "
+                    "портрет Таты и текстовые слайды вместо них не используются.\n\n"
                     f"Покадровое задание: {html.escape(scene_brief)}"
                 )
             else:
@@ -1705,6 +1704,22 @@ class Orchestrator:
             blocked_reason = ""
             if blocked:
                 blocked_reason = str(json.loads(blocked["payload_json"]).get("reason", ""))
+            if ("CASE_SCENE_BRIEF_MISSING" in blocked_reason or
+                    ("KLAVA_CHATGPT_IMAGE_HANDOFF" in blocked_reason and
+                     "did not provide scene prompts" in blocked_reason)):
+                self.return_to_text(
+                    row["id"],
+                    "Перепиши только видеокейс про пароль в телефоне. Текущая версия не "
+                    "является живым кейсом и не имеет покадровки. Сначала собери историю "
+                    "по эталону CASE_STYLE: конкретная стартовая сцена, минимум две живые "
+                    "реплики, бытовая деталь, постепенное раскрытие конфликта, вытекающий "
+                    "поворот и уникальный финал. После проверки текста подготовь минимум "
+                    "три последовательные сцены для изображений Клавы. Остальные материалы "
+                    "недели перенеси дословно.",
+                    "system:case-quality-recovery",
+                )
+                resumed += 1
+                continue
             if re.search(r"must contain (?:4|7)(?:–|-)10 meaningful slides; got [0-6]", blocked_reason):
                 self.return_to_text(
                     row["id"],
@@ -2160,8 +2175,9 @@ class Orchestrator:
                         r"must contain (?:4|7)(?:–|-)10 meaningful slides; got [0-6]", visual_error
                     ))
                     sparse_copy_error = "slide is too sparse" in visual_error or "too sparse (" in visual_error
+                    missing_case_brief = "CASE_SCENE_BRIEF_MISSING" in visual_error
                     incomplete_week = "incomplete weekly visual package" in visual_error
-                    repair_limit = 0 if sparse_copy_error else (1 if structural_slide_error else (3 if incomplete_week else 1))
+                    repair_limit = 0 if (sparse_copy_error or missing_case_brief) else (1 if structural_slide_error else (3 if incomplete_week else 1))
                     if repair_attempt < repair_limit:
                         new_rev = rev + 1
                         payload["internal_visual_repair"] = {
@@ -2192,6 +2208,16 @@ class Orchestrator:
                         self.enqueue(asset, new_rev, "visual09")
                         self.event(asset, new_rev, "visual.repairing", {"reason": "quality check"})
                         return {"status": "repairing", "asset_id": asset, "stage": "visual09"}
+                    if missing_case_brief:
+                        note = (
+                            "Перепиши только видеокейс. До изображений он обязан стать живой "
+                            "историей по CASE_STYLE: сцена, минимум две реплики, бытовая деталь, "
+                            "развитие конфликта, вытекающий поворот и уникальный финал. Затем "
+                            "подготовь минимум три последовательные сцены для изображений Клавы. "
+                            "Остальные материалы перенеси дословно."
+                        )
+                        self.return_to_text(asset, note, "system:case-quality")
+                        return {"status": "repairing", "asset_id": asset, "stage": "text07"}
                     if structural_slide_error or sparse_copy_error:
                         note = (
                             "Проверка обнаружила пустую или недораскрытую карусель. Верни материал "

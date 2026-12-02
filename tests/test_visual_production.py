@@ -51,12 +51,29 @@ class VisualProductionTest(unittest.TestCase):
                 produce_visuals(payload, Path(tmp), Path(tmp) / "catalog.json")
             self.assertFalse((Path(tmp) / "visual_files").exists())
 
-    def test_case_requires_real_generated_scene_files(self):
+    def test_case_requires_storyboard_before_requesting_images(self):
         payload = json.dumps({
             "visual_specs": [{"name": "day-1-case", "spec": {
                 "template": "T02", "slides": [{"layout": "cover", "title": "x"}]
             }}],
             "case_scenes": [{"scene_id": "s1", "prompt": "description only"}],
+        })
+        with TemporaryDirectory() as tmp, self.assertRaisesRegex(
+            ValueError, "CASE_SCENE_BRIEF_MISSING"
+        ):
+            produce_visuals(
+                payload, Path(tmp), Path(tmp) / "catalog.json", require_case_scenes=True
+            )
+
+    def test_complete_storyboard_hands_real_image_work_to_klava(self):
+        payload = json.dumps({
+            "visual_specs": [{"name": "day-1-case", "spec": {
+                "template": "T02", "slides": [{"layout": "cover", "title": "x"}]
+            }}],
+            "case_scenes": [
+                {"scene_id": f"s{index}", "prompt": f"scene {index}"}
+                for index in range(1, 4)
+            ],
         })
         with TemporaryDirectory() as tmp, self.assertRaisesRegex(
             ValueError, "KLAVA_CHATGPT_IMAGE_HANDOFF"

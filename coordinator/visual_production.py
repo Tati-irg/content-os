@@ -225,6 +225,11 @@ def _produce_visuals(content: str, revision_folder: Path,
     payload = parse_visual_payload(content)
     if require_case_scenes:
         scenes = payload.get("case_scenes") or []
+        if len(scenes) < 3:
+            raise ValueError(
+                "CASE_SCENE_BRIEF_MISSING: the case has no complete storyboard. "
+                "Return the case to writing first; do not request images from Klava yet."
+            )
         real_scene_files = []
         for item in scenes:
             value = str(item.get("generated_file") or "")
@@ -233,7 +238,7 @@ def _produce_visuals(content: str, revision_folder: Path,
                     and candidate.is_file()
                     and candidate.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".gif"}):
                 real_scene_files.append(candidate)
-        if len(scenes) < 3 or len(real_scene_files) != len(scenes):
+        if len(real_scene_files) != len(scenes):
             briefs = "; ".join(
                 f"{item.get('scene_id', index + 1)}: "
                 f"{str(item.get('prompt') or item.get('description') or '').strip()[:240]}"
