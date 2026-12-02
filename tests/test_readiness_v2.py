@@ -30,6 +30,7 @@ class ReadinessV2Test(unittest.TestCase):
             "TELEGRAM_BOT_TOKEN": "x", "TELEGRAM_CONTROL_CHAT_ID": "-1",
             "TELEGRAM_ALLOWED_USER_IDS": "42", "META_ACCESS_TOKEN": "m",
             "INSTAGRAM_USER_ID": "i", "FACEBOOK_PAGE_ID": "f",
+            "TELEGRAM_PUBLISH_CHAT_ID": "p",
             "CONTENT_OS_V2_PUBLIC_URL": "https://content.example",
         }
         report = build_report(self.root, env)

@@ -38,6 +38,13 @@ python3 coordinator/readiness_v2.py
 not proof that external credentials work. `live_cutover_authorized` is reported
 separately so an environment variable can never silently bypass readiness.
 
+The production entrypoint is `coordinator/railway_start_v2.py`. It remains
+inert unless `CONTENT_OS_V2_LIVE=YES` is explicitly set. Review and publication
+use separate Telegram destinations (`TELEGRAM_CONTROL_CHAT_ID` and
+`TELEGRAM_PUBLISH_CHAT_ID`) to prevent an approval conversation from becoming
+a public post. The Docker start command deliberately remains on the legacy
+entrypoint until the sandbox drill and explicit cutover.
+
 ## Staged cutover
 
 1. Build and test the v2 domain core (current stage).
