@@ -91,6 +91,16 @@ class Handler(BaseHTTPRequestHandler):
                         continue
                     readable.append(value)
                 workflow["artifacts"] = readable
+                workflow["jobs"] = [dict(job) for job in db.execute(
+                    """SELECT stage,status,attempts,max_attempts,last_error,updated_at
+                       FROM jobs WHERE asset_id=? AND revision=? ORDER BY id""",
+                    (row["id"], row["revision"]),
+                ).fetchall()]
+                workflow["recent_events"] = [dict(event) for event in db.execute(
+                    """SELECT type,payload_json,created_at FROM events
+                       WHERE asset_id=? AND revision=? ORDER BY id DESC LIMIT 12""",
+                    (row["id"], row["revision"]),
+                ).fetchall()]
                 workflows.append(workflow)
             return self._json(200, {
                 "kind": "content_os_director_inbox",
