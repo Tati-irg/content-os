@@ -6,11 +6,25 @@ from unittest.mock import patch
 
 from coordinator.visual_production import (
     apply_face_autofix, normalize_visual_spec, parse_visual_payload, produce_visuals,
-    validate_carousel_size, validate_weekly_package,
+    synchronize_story_cover_photos, validate_carousel_size, validate_weekly_package,
 )
 
 
 class VisualProductionTest(unittest.TestCase):
+    def test_story_uses_exact_photo_from_same_day_cover(self):
+        payload = {
+            "visual_specs": [{
+                "name": "day-2-carousel",
+                "spec": {"slides": [
+                    {"layout": "cover", "photo": "cover-photo"},
+                    {"layout": "text", "heading": "x"},
+                ]},
+            }],
+            "stories": [{"file": "day-2-story", "photo": "other-photo"}],
+        }
+        synchronize_story_cover_photos(payload)
+        self.assertEqual(payload["stories"][0]["photo"], "cover-photo")
+
     def test_parses_plain_or_fenced_json(self):
         value = {"visual_specs": [{"name": "day-1", "spec": {}}]}
         raw = json.dumps(value)

@@ -58,6 +58,23 @@ def _photos(payload: dict) -> set[str]:
     return result
 
 
+def synchronize_story_cover_photos(payload: dict) -> None:
+    """Force each feed Story to reuse that day's exact cover photo."""
+    cover_by_day: dict[int, str] = {}
+    for item in payload.get("visual_specs") or []:
+        match = re.search(r"(?:^|-)day-?([1-7])(?:-|$)", str(item.get("name", "")), re.I)
+        if not match:
+            continue
+        for slide in (item.get("spec") or {}).get("slides") or []:
+            if slide.get("layout") == "cover" and slide.get("photo"):
+                cover_by_day[int(match.group(1))] = str(slide["photo"])
+                break
+    for story in payload.get("stories") or []:
+        match = re.search(r"(?:^|-)day-?([1-7])(?:-|$)", str(story.get("file", "")), re.I)
+        if match and int(match.group(1)) in cover_by_day:
+            story["photo"] = cover_by_day[int(match.group(1))]
+
+
 def apply_face_autofix(spec: dict, diagnostic: str, attempt: int = 0) -> bool:
     """Apply renderer face hints once, without asking Tata to move text by coordinates."""
     changed = False
@@ -172,6 +189,7 @@ def validate_weekly_package(payload: dict) -> None:
 def _produce_visuals(content: str, revision_folder: Path,
                      catalog_path: Path = CATALOG, require_week: bool = False) -> list[Path]:
     payload = parse_visual_payload(content)
+    synchronize_story_cover_photos(payload)
     if require_week:
         validate_weekly_package(payload)
     catalog = load_catalog(catalog_path)
