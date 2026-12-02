@@ -140,6 +140,16 @@ class CoreV2:
           item_id TEXT NOT NULL REFERENCES content_items(id), card_kind TEXT NOT NULL,
           text_revision INTEGER, visual_revision INTEGER, created_at TEXT NOT NULL,
           PRIMARY KEY(transport,chat_id,message_id));
+        CREATE TABLE IF NOT EXISTS work_orders(
+          id TEXT PRIMARY KEY, item_id TEXT NOT NULL REFERENCES content_items(id),
+          stage TEXT NOT NULL, input_revision INTEGER,
+          status TEXT NOT NULL CHECK(status IN ('queued','running','succeeded','retry','failed','cancelled')),
+          instruction TEXT NOT NULL, context_json TEXT NOT NULL,
+          attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 3,
+          available_at TEXT NOT NULL, lease_until TEXT, last_error TEXT,
+          result_text TEXT, result_sha256 TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+          UNIQUE(item_id,stage,input_revision,instruction));
+        CREATE INDEX IF NOT EXISTS work_orders_due ON work_orders(status,available_at);
         CREATE TABLE IF NOT EXISTS v2_events(
           id INTEGER PRIMARY KEY AUTOINCREMENT, aggregate_type TEXT NOT NULL,
           aggregate_id TEXT NOT NULL, event_type TEXT NOT NULL,
@@ -441,6 +451,85 @@ class CoreV2:
         )
         self._event("inbox", inbox_id, "inbox.saved", {"kind": kind, "has_attachment": bool(attachment_path)})
         return dict(self.db.execute("SELECT * FROM inbox_items WHERE id=?", (inbox_id,)).fetchone())
+
+    def queue_work(self, work_id: str, item_id: str, stage: str, instruction: str,
+                   context: dict, input_revision: int | None = None,
+                   max_attempts: int = 3) -> dict:
+        """Queue one bounded AI/renderer task for exactly one content item."""
+        work_id = valid_id(work_id, "work_id")
+        if not self.db.execute("SELECT 1 FROM content_items WHERE id=?", (item_id,)).fetchone():
+            raise ValueError("content item not found")
+        if input_revision is not None:
+            self._require_text(item_id, input_revision)
+        if set(context) - {"source_ids", "facts", "voice_rules", "format_rules", "prior_result"}:
+            raise ValueError("work context contains an unbounded or unsupported field")
+        if "week" in context or "all_materials" in context or "workflow_history" in context:
+            raise ValueError("whole-week context is forbidden for item work")
+        if not instruction.strip():
+            raise ValueError("work instruction is empty")
+        stamp = utcnow()
+        self.db.execute(
+            """INSERT INTO work_orders
+               (id,item_id,stage,input_revision,status,instruction,context_json,attempts,max_attempts,
+                available_at,created_at,updated_at)
+               VALUES(?,?,?,?,'queued',?,?,0,?,?,?,?)""",
+            (work_id, item_id, stage, input_revision, instruction.strip(), canonical_json(context),
+             int(max_attempts), stamp, stamp, stamp),
+        )
+        self._event("work", work_id, "work.queued", {
+            "item_id": item_id, "stage": stage, "input_revision": input_revision,
+        })
+        return self.work(work_id)
+
+    def work(self, work_id: str) -> dict:
+        row = self.db.execute("SELECT * FROM work_orders WHERE id=?", (work_id,)).fetchone()
+        if not row:
+            raise ValueError("work order not found")
+        result = dict(row)
+        result["context"] = json.loads(result.pop("context_json"))
+        return result
+
+    def claim_work(self, work_id: str) -> dict | None:
+        row = self.db.execute("SELECT * FROM work_orders WHERE id=?", (work_id,)).fetchone()
+        if not row:
+            raise ValueError("work order not found")
+        if row["status"] == "succeeded":
+            return None
+        if row["status"] not in {"queued", "retry"}:
+            raise ValueError(f"work order is {row['status']}")
+        attempts = int(row["attempts"]) + 1
+        if attempts > int(row["max_attempts"]):
+            self.db.execute("UPDATE work_orders SET status='failed',updated_at=? WHERE id=?",
+                            (utcnow(), work_id))
+            raise ValueError("work order exhausted its attempts")
+        self.db.execute(
+            "UPDATE work_orders SET status='running',attempts=?,updated_at=? WHERE id=?",
+            (attempts, utcnow(), work_id),
+        )
+        return self.work(work_id)
+
+    def finish_work(self, work_id: str, result: str | None = None,
+                    error: str | None = None, retryable: bool = True) -> dict:
+        row = self.db.execute("SELECT * FROM work_orders WHERE id=?", (work_id,)).fetchone()
+        if not row or row["status"] != "running":
+            raise ValueError("work order was not claimed")
+        if error is None:
+            content = (result or "").strip()
+            if not content:
+                raise ValueError("successful work result is empty")
+            status, sha, failure = "succeeded", digest_text(content), None
+        else:
+            content, sha = None, None
+            status = "retry" if retryable and int(row["attempts"]) < int(row["max_attempts"]) else "failed"
+            failure = error[:1000]
+        self.db.execute(
+            """UPDATE work_orders SET status=?,result_text=?,result_sha256=?,last_error=?,updated_at=?
+               WHERE id=?""", (status, content, sha, failure, utcnow(), work_id)
+        )
+        self._event("work", work_id, f"work.{status}", {
+            "item_id": row["item_id"], "stage": row["stage"], "sha256": sha, "error": failure,
+        })
+        return self.work(work_id)
 
     def bind_message(self, transport: str, chat_id: str, message_id: str, item_id: str,
                      card_kind: str, text_revision: int | None = None,

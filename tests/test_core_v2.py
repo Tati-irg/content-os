@@ -104,6 +104,29 @@ class CoreV2Test(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not attached"):
             self.core.resolve_reply("telegram", "chat", "999")
 
+    def test_work_order_rejects_whole_week_context(self):
+        with self.assertRaisesRegex(ValueError, "unsupported"):
+            self.core.queue_work("work-a", "item-a", "draft", "write A",
+                                 {"all_materials": ["item-a", "item-b"]})
+
+    def test_work_order_is_item_scoped_and_immutable_after_success(self):
+        text = self.core.revise_text("item-a", "source A", "test")
+        queued = self.core.queue_work("work-a", "item-a", "science", "check A",
+                                      {"facts": ["claim"]}, text["revision"])
+        self.assertEqual(queued["item_id"], "item-a")
+        claimed = self.core.claim_work("work-a")
+        self.assertEqual(claimed["attempts"], 1)
+        done = self.core.finish_work("work-a", "checked A")
+        self.assertEqual(done["status"], "succeeded")
+        self.assertIsNone(self.core.claim_work("work-a"))
+
+    def test_work_order_failure_retries_without_creating_new_item_revision(self):
+        self.core.queue_work("work-b", "item-b", "draft", "write B", {})
+        self.core.claim_work("work-b")
+        failed = self.core.finish_work("work-b", error="temporary Gemini outage")
+        self.assertEqual(failed["status"], "retry")
+        self.assertEqual(self.core.item("item-b")["texts"], [])
+
     def test_state_machine_rejects_shortcuts_and_published_rewrites(self):
         with self.assertRaisesRegex(ValueError, "forbidden"):
             self.core.set_item_state("item-a", "published", "skip all approvals")
