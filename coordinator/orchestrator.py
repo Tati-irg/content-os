@@ -816,7 +816,8 @@ class Orchestrator:
             current = self.db.execute(
                 """SELECT * FROM assets
                    WHERE state IN ('waiting_gate2','gate2_rejected','visual_files_missing',
-                                   'gate_text_approved','revising','repairing_visual')
+                                   'gate_text_approved','revising','repairing_visual',
+                                   'internal_plan_format_blocked')
                    ORDER BY updated_at DESC LIMIT 1"""
             ).fetchone()
             if not current:
@@ -1001,7 +1002,9 @@ class Orchestrator:
         payload = json.loads(row["input_json"])
         whole_week = bool(re.search(
             r"(?i)\b(всю|вся|всей|полностью|целиком)\s+(?:утвержд[её]нн\w*\s+)?недел\w*\b|"
-            r"\bвсе\s+(?:семь|7)\s+(?:дней|материал\w*|текст\w*)\b",
+            r"\bвсе\s+(?:семь|7)\s+(?:дней|материал\w*|текст\w*)\b|"
+            r"\b(?:полностью\s+)?все\s+(?:материал\w*|текст\w*|сценари\w*)\s+"
+            r"(?:этой|текущей|утвержд[её]нн\w*)?\s*недел\w*\b",
             note,
         ))
         captions_only = bool(re.search(

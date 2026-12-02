@@ -654,6 +654,24 @@ READINESS TABLE SECRET""")
         self.assertIn("Перепиши тексты всей недели", payload["tata_feedback"][-1]["note"])
         self.assertEqual(payload["amendment_scope"], "whole_week")
 
+    def test_text_topic_can_recover_blocked_week_in_natural_language(self):
+        app = self.app(); app.init()
+        app.submit("blocked-week", "c", {"brief": "Неделя"}, False)
+        app.db.execute(
+            "UPDATE assets SET state='internal_plan_format_blocked' WHERE id='blocked-week'"
+        )
+        response, routed = app.telegram_apply_topic_text(
+            "text07",
+            "Перепиши полностью все материалы текущей недели. Переработай сами тексты.",
+            "42", 51, 14,
+        )
+        self.assertEqual(routed, "return_to_text")
+        self.assertEqual(response["state"], "revising_text")
+        payload = json.loads(app.db.execute(
+            "SELECT input_json FROM assets WHERE id='blocked-week'"
+        ).fetchone()[0])
+        self.assertEqual(payload["amendment_scope"], "whole_week")
+
     def test_named_text_amendment_preserves_prior_text_artifacts(self):
         app = self.app(); app.init()
         app.submit("targeted", "c", {"brief": "Неделя"}, False)
