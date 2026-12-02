@@ -72,6 +72,13 @@ class GeminiRole(unittest.TestCase):
         )
         self.assertIn("LIVING-VOICE-01", decisions)
 
+    def test_text_roles_allow_remaining_week_after_dates_have_passed(self):
+        source = (gemini_role.ROOT / "coordinator" / "gemini_role.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("Уже прошедшие даты не восстанавливай", source)
+        self.assertIn("Не требуй ровно", source)
+
 
 if __name__ == "__main__":
     unittest.main()

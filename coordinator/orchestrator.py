@@ -817,7 +817,7 @@ class Orchestrator:
                 """SELECT * FROM assets
                    WHERE state IN ('waiting_gate2','gate2_rejected','visual_files_missing',
                                    'gate_text_approved','revising','repairing_visual',
-                                   'internal_plan_format_blocked')
+                                   'internal_plan_format_blocked','internal_handoff_blocked')
                    ORDER BY updated_at DESC LIMIT 1"""
             ).fetchone()
             if not current:
@@ -1032,6 +1032,9 @@ class Orchestrator:
             "scope": amendment_scope, "instruction": instruction,
         })
         payload["amendment_scope"] = amendment_scope
+        # A fresh human amendment is a new recovery attempt. Do not let an old
+        # automatic handoff failure permanently poison the new revision.
+        payload.pop("internal_handoff_repair", None)
         if auto_approve:
             payload["conditional_text_approval"] = {
                 "note": note, "actor": actor, "source_revision": rev,

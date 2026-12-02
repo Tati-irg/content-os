@@ -672,6 +672,25 @@ READINESS TABLE SECRET""")
         ).fetchone()[0])
         self.assertEqual(payload["amendment_scope"], "whole_week")
 
+    def test_new_human_rewrite_recovers_from_handoff_block(self):
+        app = self.app(); app.init()
+        app.submit("handoff-week", "c", {
+            "brief": "Неделя",
+            "internal_handoff_repair": {"attempt": 1, "reason": "old failure"},
+        }, False)
+        app.db.execute(
+            "UPDATE assets SET state='internal_handoff_blocked' WHERE id='handoff-week'"
+        )
+        response, routed = app.telegram_apply_topic_text(
+            "text07", "Перепиши все тексты текущей недели", "42", 52, 15,
+        )
+        self.assertEqual(routed, "return_to_text")
+        self.assertEqual(response["state"], "revising_text")
+        payload = json.loads(app.db.execute(
+            "SELECT input_json FROM assets WHERE id='handoff-week'"
+        ).fetchone()[0])
+        self.assertNotIn("internal_handoff_repair", payload)
+
     def test_named_text_amendment_preserves_prior_text_artifacts(self):
         app = self.app(); app.init()
         app.submit("targeted", "c", {"brief": "Неделя"}, False)
