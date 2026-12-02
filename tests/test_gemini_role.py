@@ -30,6 +30,18 @@ class GeminiRole(unittest.TestCase):
             value = gemini_role.prior_artifacts({"artifacts": [{"stage": "x", "path": str(path)}]})
             self.assertIn("prior result", value)
 
+    def test_visual_references_are_attached_as_images(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp) / "intake" / "visual" / "references"
+            directory.mkdir(parents=True)
+            (directory / "cover.jpg").write_bytes(b"jpeg-reference")
+            with mock.patch.dict(os.environ, {"CONTENT_OS_STATE_DIR": tmp}):
+                parts = gemini_role.visual_reference_parts()
+            self.assertEqual(parts[0]["text"], "ВИЗУАЛЬНЫЙ РЕФЕРЕНС: cover.jpg")
+            self.assertEqual(parts[1]["inline_data"]["mime_type"], "image/jpeg")
+            self.assertTrue(parts[1]["inline_data"]["data"])
+
 
 if __name__ == "__main__":
     unittest.main()

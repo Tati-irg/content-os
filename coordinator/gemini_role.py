@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 from pathlib import Path
@@ -77,7 +78,36 @@ def prior_artifacts(request: dict) -> str:
     return "".join(blocks)
 
 
-def call_gemini(model: str, prompt: str, use_search: bool) -> tuple[str, dict]:
+def visual_reference_parts() -> list[dict]:
+    """Attach Tata's latest Telegram image references to the visual role."""
+    state = Path(os.environ.get("CONTENT_OS_STATE_DIR", "/data"))
+    directory = state / "intake" / "visual" / "references"
+    if not directory.is_dir():
+        return []
+    mime = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+            ".webp": "image/webp"}
+    candidates = sorted(
+        (p for p in directory.iterdir() if p.is_file() and p.suffix.lower() in mime),
+        key=lambda p: p.stat().st_mtime_ns, reverse=True,
+    )
+    parts, total = [], 0
+    for path in candidates:
+        data = path.read_bytes()
+        if len(data) > 4_000_000 or total + len(data) > 12_000_000:
+            continue
+        parts.extend([
+            {"text": f"ВИЗУАЛЬНЫЙ РЕФЕРЕНС: {path.name}"},
+            {"inline_data": {"mime_type": mime[path.suffix.lower()],
+                             "data": base64.b64encode(data).decode("ascii")}},
+        ])
+        total += len(data)
+        if len(parts) >= 12:
+            break
+    return parts
+
+
+def call_gemini(model: str, prompt: str, use_search: bool,
+                extra_parts: list[dict] | None = None) -> tuple[str, dict]:
     key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not key:
         raise ValueError("GEMINI_API_KEY is required")
@@ -86,7 +116,7 @@ def call_gemini(model: str, prompt: str, use_search: bool) -> tuple[str, dict]:
     ).rstrip("/")
     url = f"{endpoint}/models/{urllib.parse.quote(model, safe='')}:generateContent?key={urllib.parse.quote(key)}"
     body = {
-        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "contents": [{"role": "user", "parts": [{"text": prompt}, *(extra_parts or [])]}],
         "generationConfig": {"temperature": 0.25, "maxOutputTokens": 12000},
     }
     if use_search:
@@ -300,6 +330,14 @@ HANDOFF_FIELDS, CLAIMS LIST и служебные комментарии. Не �
 заголовок input.cover_title дословно. Не создавай карусель, Stories, текст поста
 или новый сценарий. Название visual_specs: ready-reels-cover.
 
+После текстового задания могут быть приложены реальные изображения с пометкой
+«ВИЗУАЛЬНЫЙ РЕФЕРЕНС». Сначала рассмотри их. Они имеют приоритет при выборе
+композиции обложки, внутренних и финального слайдов. Внутри одной карусели
+сохраняй общую палитру и типографику, но разрешай разные композиции слайдов.
+В каждый visual_specs добавь поле reference_files со списком имён реально
+использованных изображений. Не утверждай, что использовала референс, которого
+нет среди приложенных изображений.
+
 ГОТОВЫЙ ВИЗУАЛ — ЭТО ФАЙЛЫ, А НЕ ОТЧЁТ:
 Нельзя писать CAROUSEL PRODUCTION: COMPLETE, AWAITING_HUMAN_APPROVAL, PASS,
 Photo Face Check или Grid Preview, если реальные PNG/JPG не были созданы и
@@ -373,7 +411,10 @@ visual_specs строго один к одному и в том же поряд�
 {stage_instructions(stage)}
 """
     try:
-        content, usage = call_gemini(model, prompt, stage in SEARCH_STAGES)
+        content, usage = call_gemini(
+            model, prompt, stage in SEARCH_STAGES,
+            visual_reference_parts() if stage == "visual09" else None,
+        )
     except Exception as exc:
         print(f"Gemini adapter error: {exc}", file=sys.stderr)
         raise SystemExit(1)
