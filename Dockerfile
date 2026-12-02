@@ -15,4 +15,4 @@ COPY renderer /app/renderer
 COPY --from=renderer-deps /build/node_modules /app/renderer/node_modules
 
 ENV PYTHONUNBUFFERED=1
-CMD ["python3", "coordinator/railway_start.py"]
+CMD ["python3", "coordinator/entrypoint.py"]
