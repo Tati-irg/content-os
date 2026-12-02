@@ -1004,13 +1004,26 @@ class Orchestrator:
             r"\bвсе\s+(?:семь|7)\s+(?:дней|материал\w*|текст\w*)\b",
             note,
         ))
-        amendment_scope = "whole_week" if whole_week else "single_material"
-        instruction = (
-            "Переписать тексты всей утверждённой недели; план и темы не менять."
-            if whole_week else
-            "Изменить только прямо названный Татой материал. Утверждённый план, темы и "
-            "остальные шесть дней перенести из предыдущего финального пакета дословно."
+        captions_only = bool(re.search(
+            r"(?i)\b(?:все|всех|кажд\w*)\s+(?:описани\w*|подпис\w*)\b|"
+            r"\b(?:описани\w*|подпис\w*)\s+(?:всей|всех|кажд\w*)\b",
+            note,
+        ))
+        amendment_scope = "captions_only" if captions_only else (
+            "whole_week" if whole_week else "single_material"
         )
+        if captions_only:
+            instruction = (
+                "Изменить только описания/подписи всех материалов. Слайды, сценарии, "
+                "темы, форматы и календарь перенести дословно."
+            )
+        elif whole_week:
+            instruction = "Переписать тексты всей утверждённой недели; план и темы не менять."
+        else:
+            instruction = (
+                "Изменить только прямо названный Татой материал. Утверждённый план, темы и "
+                "остальные шесть дней перенести из предыдущего финального пакета дословно."
+            )
         payload.setdefault("tata_feedback", []).append({
             "gate": "gate_text", "note": note, "revision": rev, "actor": actor,
             "scope": amendment_scope, "instruction": instruction,
@@ -1036,7 +1049,7 @@ class Orchestrator:
         )
         for item in preserved:
             allowed = {"research", "plan06"}
-            if amendment_scope == "single_material":
+            if amendment_scope in {"single_material", "captions_only"}:
                 allowed.update({"text07", "factcheck08", "text07_final"})
             if item["stage"] in allowed:
                 self.db.execute(
