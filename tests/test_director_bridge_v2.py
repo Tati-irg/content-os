@@ -1,0 +1,68 @@
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import tempfile
+import unittest
+
+from coordinator.core_v2 import CoreV2
+from coordinator.director_bridge_v2 import DirectorServiceV2
+
+
+class DirectorBridgeV2Test(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(); self.root = Path(self.temp.name)
+        self.core = CoreV2(self.root / "core.sqlite3"); self.core.init()
+        self.core.create_week("w", "2026-11-30")
+        self.core.add_item("a", "w", "2026-12-02", 1, "post", "A")
+        file = self.root / "inbox_files" / "telegram-1.pdf"
+        file.parent.mkdir(); file.write_bytes(b"pdf")
+        self.core.save_inbox("tg_1", "telegram", "1", "document", "read", str(file))
+        self.service = DirectorServiceV2(self.core, self.root)
+        self.token = self.core.issue_director_token(
+            "Klava", ["inbox:read", "inbox:write", "items:read", "files:read"]
+        )
+
+    def tearDown(self):
+        self.core.close(); self.temp.cleanup()
+
+    def test_inbox_exposes_download_without_server_path(self):
+        item = self.service.list_inbox(self.token)[0]
+        self.assertTrue(item["attachment_available"])
+        self.assertNotIn("attachment_path", item)
+        self.assertEqual(self.service.attachment(self.token, "tg_1").read_bytes(), b"pdf")
+
+    def test_link_and_archive_are_explicit(self):
+        linked = self.service.link(self.token, "tg_1", "a", "research_source")
+        self.assertEqual(linked["item_id"], "a")
+        self.assertEqual(self.core.inbox(("linked",))[0]["id"], "tg_1")
+
+    def test_scope_is_enforced(self):
+        read_only = self.core.issue_director_token("reader", ["inbox:read"])
+        with self.assertRaisesRegex(ValueError, "scope denied"):
+            self.service.link(read_only, "tg_1", "a", "source")
+
+    def test_revocation_and_expiration(self):
+        revoked = self.core.issue_director_token("temporary", ["inbox:read"])
+        self.core.revoke_director_token(revoked)
+        with self.assertRaisesRegex(ValueError, "invalid"):
+            self.service.list_inbox(revoked)
+        expired = self.core.issue_director_token(
+            "expired", ["inbox:read"],
+            (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(),
+        )
+        with self.assertRaisesRegex(ValueError, "expired"):
+            self.service.list_inbox(expired)
+
+    def test_path_outside_storage_is_never_exposed(self):
+        outside = Path("/tmp/outside-content-os-v2.txt"); outside.write_text("secret")
+        try:
+            self.core.save_inbox("tg_2", "telegram", "2", "document", "", str(outside))
+            items = {x["id"]: x for x in self.service.list_inbox(self.token)}
+            self.assertFalse(items["tg_2"]["attachment_available"])
+            with self.assertRaisesRegex(ValueError, "unavailable"):
+                self.service.attachment(self.token, "tg_2")
+        finally:
+            outside.unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

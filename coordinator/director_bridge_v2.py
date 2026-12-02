@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Bearer-authenticated bridge between Core v2 and the active AI director."""
+from __future__ import annotations
+
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import mimetypes
+import os
+from pathlib import Path
+import re
+from urllib.parse import urlparse
+
+try:
+    from core_v2 import CoreV2
+except ModuleNotFoundError:
+    from .core_v2 import CoreV2
+
+
+INBOX_ATTACHMENT = re.compile(r"^/v2/inbox/([A-Za-z0-9_-]{1,96})/attachment$")
+INBOX_ITEM = re.compile(r"^/v2/inbox/([A-Za-z0-9_-]{1,96})$")
+
+
+class DirectorServiceV2:
+    def __init__(self, core: CoreV2, storage: Path):
+        self.core = core
+        self.storage = Path(storage).resolve()
+
+    def list_inbox(self, token: str) -> list[dict]:
+        self.core.authorize_director(token, "inbox:read")
+        result = []
+        for item in self.core.inbox(("new", "triaged")):
+            path = Path(item["attachment_path"]).resolve() if item.get("attachment_path") else None
+            item["attachment_available"] = bool(
+                path and self.storage in path.parents and path.is_file()
+            )
+            item.pop("attachment_path", None)
+            result.append(item)
+        return result
+
+    def attachment(self, token: str, inbox_id: str) -> Path:
+        self.core.authorize_director(token, "files:read")
+        row = self.core.db.execute("SELECT attachment_path FROM inbox_items WHERE id=?",
+                                   (inbox_id,)).fetchone()
+        if not row or not row["attachment_path"]:
+            raise ValueError("inbox attachment not found")
+        path = Path(row["attachment_path"]).resolve()
+        if self.storage not in path.parents or not path.is_file():
+            raise ValueError("inbox attachment is unavailable")
+        return path
+
+    def triage(self, token: str, inbox_id: str, action: str) -> dict:
+        self.core.authorize_director(token, "inbox:write")
+        status = {"triage": "triaged", "archive": "archived"}.get(action)
+        if not status:
+            raise ValueError("unsupported inbox action")
+        item = self.core.triage_inbox(inbox_id, status)
+        item.pop("attachment_path", None)
+        return item
+
+    def link(self, token: str, inbox_id: str, item_id: str, relation: str) -> dict:
+        self.core.authorize_director(token, "inbox:write")
+        self.core.link_inbox(inbox_id, item_id, relation)
+        return {"inbox_id": inbox_id, "item_id": item_id, "relation": relation, "status": "linked"}
+
+    def list_items(self, token: str) -> list[dict]:
+        self.core.authorize_director(token, "items:read")
+        return [dict(row) for row in self.core.db.execute(
+            "SELECT * FROM content_items ORDER BY slot_date,position"
+        )]
+
+
+def handler_for(service: DirectorServiceV2):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "ContentOSDirectorV2/1"
+
+        def token(self) -> str:
+            header = self.headers.get("Authorization", "")
+            return header.removeprefix("Bearer ").strip() if header.startswith("Bearer ") else ""
+
+        def json_response(self, status: int, payload: object) -> None:
+            body = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+            self.send_response(status); self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store"); self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+
+        def body(self) -> dict:
+            size = int(self.headers.get("Content-Length", "0"))
+            if size > 64 * 1024:
+                raise ValueError("request body too large")
+            value = json.loads(self.rfile.read(size) or b"{}")
+            if not isinstance(value, dict):
+                raise ValueError("JSON object required")
+            return value
+
+        def do_GET(self):
+            path = urlparse(self.path).path
+            try:
+                if path == "/health":
+                    return self.json_response(200, {"ok": True, "version": 2})
+                if path == "/v2/inbox":
+                    return self.json_response(200, {"items": service.list_inbox(self.token())})
+                if path == "/v2/items":
+                    return self.json_response(200, {"items": service.list_items(self.token())})
+                match = INBOX_ATTACHMENT.fullmatch(path)
+                if match:
+                    file = service.attachment(self.token(), match.group(1)); data = file.read_bytes()
+                    self.send_response(200)
+                    self.send_header("Content-Type", mimetypes.guess_type(file.name)[0] or "application/octet-stream")
+                    self.send_header("Content-Disposition", f'attachment; filename="{file.name}"')
+                    self.send_header("Cache-Control", "no-store"); self.send_header("Content-Length", str(len(data)))
+                    self.end_headers(); self.wfile.write(data); return
+                self.json_response(404, {"error": "not_found"})
+            except ValueError as exc:
+                self.json_response(403, {"error": str(exc)})
+
+        def do_POST(self):
+            path = urlparse(self.path).path
+            try:
+                match = INBOX_ITEM.fullmatch(path)
+                if not match:
+                    return self.json_response(404, {"error": "not_found"})
+                payload = self.body()
+                if payload.get("action") == "link":
+                    result = service.link(self.token(), match.group(1), str(payload.get("item_id", "")),
+                                          str(payload.get("relation", "source")))
+                else:
+                    result = service.triage(self.token(), match.group(1), str(payload.get("action", "")))
+                self.json_response(200, result)
+            except (ValueError, json.JSONDecodeError) as exc:
+                self.json_response(400, {"error": str(exc)})
+
+        def log_message(self, fmt, *args):
+            print("director_bridge_v2:", fmt % args, flush=True)
+    return Handler
+
+
+def main() -> None:
+    root = Path(os.environ.get("CONTENT_OS_V2_STATE_DIR", "/data/v2"))
+    core = CoreV2(root / "core.sqlite3"); core.init()
+    service = DirectorServiceV2(core, root)
+    port = int(os.environ.get("CONTENT_OS_V2_DIRECTOR_PORT", "8081"))
+    ThreadingHTTPServer(("0.0.0.0", port), handler_for(service)).serve_forever()
+
+
+if __name__ == "__main__":
+    main()

@@ -16,6 +16,7 @@ from pathlib import Path
 import re
 import sqlite3
 import uuid
+import secrets
 
 
 ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$")
@@ -144,6 +145,10 @@ class CoreV2:
           transport TEXT NOT NULL, update_id TEXT NOT NULL, status TEXT NOT NULL,
           result_json TEXT NOT NULL, created_at TEXT NOT NULL,
           PRIMARY KEY(transport,update_id));
+        CREATE TABLE IF NOT EXISTS director_tokens(
+          token_hash TEXT PRIMARY KEY, label TEXT NOT NULL, scopes_json TEXT NOT NULL,
+          status TEXT NOT NULL CHECK(status IN ('active','revoked')),
+          created_at TEXT NOT NULL, expires_at TEXT);
         CREATE TABLE IF NOT EXISTS work_orders(
           id TEXT PRIMARY KEY, item_id TEXT NOT NULL REFERENCES content_items(id),
           stage TEXT NOT NULL, input_revision INTEGER,
@@ -455,6 +460,62 @@ class CoreV2:
         )
         self._event("inbox", inbox_id, "inbox.saved", {"kind": kind, "has_attachment": bool(attachment_path)})
         return dict(self.db.execute("SELECT * FROM inbox_items WHERE id=?", (inbox_id,)).fetchone())
+
+    def inbox(self, statuses: tuple[str, ...] = ("new",), limit: int = 100) -> list[dict]:
+        if not statuses:
+            return []
+        placeholders = ",".join("?" for _ in statuses)
+        return [dict(row) for row in self.db.execute(
+            f"SELECT * FROM inbox_items WHERE status IN ({placeholders}) ORDER BY created_at LIMIT ?",
+            (*statuses, int(limit)),
+        )]
+
+    def triage_inbox(self, inbox_id: str, status: str) -> dict:
+        if status not in {"triaged", "archived"}:
+            raise ValueError("invalid inbox triage status")
+        row = self.db.execute("SELECT * FROM inbox_items WHERE id=?", (inbox_id,)).fetchone()
+        if not row:
+            raise ValueError("inbox item not found")
+        self.db.execute("UPDATE inbox_items SET status=?,updated_at=? WHERE id=?",
+                        (status, utcnow(), inbox_id))
+        self._event("inbox", inbox_id, f"inbox.{status}", {})
+        return dict(self.db.execute("SELECT * FROM inbox_items WHERE id=?", (inbox_id,)).fetchone())
+
+    def issue_director_token(self, label: str, scopes: list[str], expires_at: str | None = None) -> str:
+        allowed = {"inbox:read", "inbox:write", "items:read", "items:write", "files:read"}
+        if not scopes or set(scopes) - allowed:
+            raise ValueError("invalid director token scopes")
+        if expires_at:
+            parsed = datetime.fromisoformat(expires_at)
+            if parsed.tzinfo is None:
+                raise ValueError("token expiration must include timezone")
+            expires_at = parsed.astimezone(timezone.utc).isoformat()
+        raw = secrets.token_urlsafe(32)
+        token_hash = digest_text(raw)
+        self.db.execute(
+            "INSERT INTO director_tokens VALUES(?,?,?,'active',?,?)",
+            (token_hash, label, canonical_json(sorted(set(scopes))), utcnow(), expires_at),
+        )
+        return raw
+
+    def authorize_director(self, token: str, required_scope: str) -> dict:
+        row = self.db.execute(
+            "SELECT * FROM director_tokens WHERE token_hash=? AND status='active'",
+            (digest_text(token),),
+        ).fetchone()
+        if not row:
+            raise ValueError("invalid director token")
+        if row["expires_at"] and datetime.fromisoformat(row["expires_at"]) <= datetime.now(timezone.utc):
+            raise ValueError("director token expired")
+        scopes = json.loads(row["scopes_json"])
+        if required_scope not in scopes:
+            raise ValueError("director token scope denied")
+        result = dict(row); result["scopes"] = scopes; result.pop("scopes_json")
+        return result
+
+    def revoke_director_token(self, token: str) -> None:
+        self.db.execute("UPDATE director_tokens SET status='revoked' WHERE token_hash=?",
+                        (digest_text(token),))
 
     def queue_work(self, work_id: str, item_id: str, stage: str, instruction: str,
                    context: dict, input_revision: int | None = None,
