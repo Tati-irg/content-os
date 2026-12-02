@@ -42,6 +42,13 @@ class GeminiRole(unittest.TestCase):
             self.assertEqual(parts[1]["inline_data"]["mime_type"], "image/jpeg")
             self.assertTrue(parts[1]["inline_data"]["data"])
 
+    def test_caption_nonduplication_is_a_permanent_decision(self):
+        decisions = (gemini_role.ROOT / "docs" / "content-os" / "DECISIONS.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("CAPTION-01", decisions)
+        self.assertIn("не пересказывает", decisions)
+
 
 if __name__ == "__main__":
     unittest.main()
