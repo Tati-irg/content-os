@@ -49,6 +49,17 @@ class GeminiRole(unittest.TestCase):
         self.assertIn("CAPTION-01", decisions)
         self.assertIn("не пересказывает", decisions)
 
+    def test_case_style_is_loaded_for_content_roles(self):
+        for stage in ("plan06", "text07", "factcheck08", "text07_final"):
+            instructions = gemini_role.stage_instructions(stage)
+            self.assertIn("CASE_STYLE.md", instructions)
+            self.assertIn("живая история", instructions)
+
+        decisions = (gemini_role.ROOT / "docs" / "content-os" / "DECISIONS.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("CASE-STYLE-01", decisions)
+
 
 if __name__ == "__main__":
     unittest.main()

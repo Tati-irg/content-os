@@ -53,6 +53,9 @@ def stage_instructions(stage: str) -> str:
     voice = ROOT / "docs" / "content-os" / "VOICE_PROFILE.md"
     if stage in {"text07", "text07_final", "visual09", "audit"} and voice.is_file():
         blocks.append(f"\n--- VOICE_PROFILE.md ---\n{read_text(voice)}")
+    case_style = ROOT / "docs" / "content-os" / "CASE_STYLE.md"
+    if stage in {"plan06", "text07", "text07_final", "factcheck08"} and case_style.is_file():
+        blocks.append(f"\n--- CASE_STYLE.md ---\n{read_text(case_style)}")
     decisions = ROOT / "docs" / "content-os" / "DECISIONS.md"
     if decisions.is_file():
         blocks.append(f"\n--- CURRENT_DECISIONS.md ---\n{read_text(decisions)}")
@@ -202,6 +205,16 @@ Stories, обложку, визуал, подпись для других пло
 новой информацией. Для серии основной материал обязан дать законченный вывод, а
 описание может дать первые действия и ясно обозначить, что будет раскрыто дальше.
 """ if stage in {"text07", "text07_final"} else ""
+    case_style_rule = """
+ПРАВИЛО ЖИВОГО КЕЙСА:
+Если материал является кейсом, используй CASE_STYLE.md как обязательную
+редакционную модель. Начинай с конкретной сцены или реплики, раскрывай конфликт
+постепенно, встраивай экспертный смысл внутрь истории и завершай вытекающим из
+неё поворотом или сильной фразой. Не превращай кейс в учебную схему и не копируй
+сюжет, персонажей, обстоятельства, метафоры или формулировки референсного Reels.
+До передачи проверь происхождение и пометку истории, научную безопасность и
+повторы по реестру. Описание должно добавлять новый слой, а не пересказывать кейс.
+""" if stage in {"plan06", "text07", "text07_final", "factcheck08"} else ""
     stage_rule = ""
     if stage == "research":
         stage_rule = """
@@ -416,6 +429,7 @@ visual_specs строго один к одному и в том же поряд�
 {safety_rule}
 {urgent_reels_rule}
 {nonduplication_rule}
+{case_style_rule}
 {stage_rule}
 
 ЗАДАНИЕ:
