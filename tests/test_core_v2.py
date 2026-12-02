@@ -58,8 +58,10 @@ class CoreV2Test(unittest.TestCase):
 
     def test_partial_failure_retries_only_failed_channel(self):
         text, visual = self.prepare()
+        payload = {"channels": {name: {"media": ["cover.png"]}
+                                 for name in ("instagram", "telegram", "facebook")}}
         self.core.queue_publication("pub-a", "item-a", text["revision"], visual["revision"],
-                                    ["instagram", "telegram", "facebook"], {"caption": "x"})
+                                    ["instagram", "telegram", "facebook"], payload)
         ig = self.core.claim_channel("pub-a", "instagram")
         self.assertEqual(ig.attempt, 1)
         self.core.finish_channel("pub-a", "instagram", True, "ig-1", "https://ig/1")
@@ -87,13 +89,23 @@ class CoreV2Test(unittest.TestCase):
         text, visual = self.prepare()
         with self.assertRaisesRegex(ValueError, "timezone"):
             self.core.queue_publication("bad-time", "item-a", text["revision"], visual["revision"],
-                                        ["instagram"], {}, "2026-12-03T13:00:00")
+                                        ["instagram"], {"channels": {"instagram": {}}},
+                                        "2026-12-03T13:00:00")
         self.core.queue_publication("pub-later", "item-a", text["revision"], visual["revision"],
-                                    ["instagram"], {}, "2026-12-03T13:00:00+03:00")
+                                    ["instagram"], {"channels": {"instagram": {}}},
+                                    "2026-12-03T13:00:00+03:00")
         self.assertEqual(self.core.due_channels("2026-12-03T09:59:59+00:00"), [])
         due = self.core.due_channels("2026-12-03T10:00:00+00:00")
         self.assertEqual([(x["publication_id"], x["channel"]) for x in due],
                          [("pub-later", "instagram")])
+
+    def test_publication_cannot_swap_approved_visual_file(self):
+        text, visual = self.prepare()
+        with self.assertRaisesRegex(ValueError, "outside approved"):
+            self.core.queue_publication("wrong-visual", "item-a", text["revision"],
+                visual["revision"], ["instagram"], {"channels": {
+                    "instagram": {"media": ["different-cover.png"]},
+                }})
 
     def test_reply_binding_resolves_exact_material(self):
         text = self.core.revise_text("item-b", "B v1", "test")

@@ -15,11 +15,14 @@ class PublisherV2Test(unittest.TestCase):
         self.core.add_item("a", "w", "2026-12-02", 1, "reels", "A")
         text = self.core.revise_text("a", "text", "test")
         self.core.approve("a", "text", text["revision"], "Tata")
-        visual = self.core.revise_visual("a", text["revision"], {"video": "video.mp4"})
+        visual = self.core.revise_visual("a", text["revision"], {"files": ["video.mp4"]})
         self.core.approve("a", "visual", text["revision"], "Tata", visual_revision=visual["revision"])
         self.core.approve("a", "release", text["revision"], "Tata", visual_revision=visual["revision"])
         self.core.queue_publication("pub", "a", text["revision"], visual["revision"],
-                                    ["instagram", "telegram"], {"text": "caption"})
+                                    ["instagram", "telegram"], {"channels": {
+                                        "instagram": {"text": "caption", "media": ["video.mp4"]},
+                                        "telegram": {"text": "caption", "media": ["video.mp4"]},
+                                    }})
 
     def tearDown(self):
         self.core.close(); self.temp.cleanup()

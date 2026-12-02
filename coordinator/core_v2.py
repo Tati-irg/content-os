@@ -339,6 +339,32 @@ class CoreV2:
             self._require_visual(item_id, visual_revision, text_revision)
             self._require_approval(item_id, "visual", text_revision, visual_revision)
         self._require_approval(item_id, "release", text_revision, visual_revision)
+        channel_contracts = payload.get("channels")
+        if not isinstance(channel_contracts, dict) or any(
+            not isinstance(channel_contracts.get(channel), dict) for channel in channels
+        ):
+            raise ValueError("publication payload requires an explicit contract for every channel")
+        allowed_assets: set[str] = set()
+        if visual_revision is not None:
+            row = self.db.execute(
+                "SELECT manifest_json FROM visual_revisions WHERE item_id=? AND revision=?",
+                (item_id, visual_revision),
+            ).fetchone()
+            manifest = json.loads(row["manifest_json"])
+            assets = manifest.get("files")
+            if not isinstance(assets, list) or not all(isinstance(x, str) and x for x in assets):
+                raise ValueError("approved visual manifest requires an explicit files list")
+            allowed_assets = set(assets)
+        for channel in channels:
+            contract = channel_contracts[channel]
+            media = contract.get("media") or []
+            if not isinstance(media, list) or not all(isinstance(x, str) and x for x in media):
+                raise ValueError(f"invalid media list for {channel}")
+            referenced = set(media)
+            if contract.get("cover"):
+                referenced.add(str(contract["cover"]))
+            if referenced - allowed_assets:
+                raise ValueError(f"{channel} payload references media outside approved visual revision")
         raw, stamp = canonical_json(payload), utcnow()
         due = scheduled_for or stamp
         parsed_due = datetime.fromisoformat(due)

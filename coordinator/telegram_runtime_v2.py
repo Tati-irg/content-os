@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Authenticated Telegram transport for Core v2.
 
-The runtime is intentionally not wired into Railway yet.  It can be exercised
-against fixtures and later enabled behind a feature flag for a shadow run.
+The runtime is wired only through the guarded v2 entrypoint. The default
+Railway selector remains on legacy until an explicit, two-flag cutover.
 """
 from __future__ import annotations
 
