@@ -140,6 +140,10 @@ class CoreV2:
           item_id TEXT NOT NULL REFERENCES content_items(id), card_kind TEXT NOT NULL,
           text_revision INTEGER, visual_revision INTEGER, created_at TEXT NOT NULL,
           PRIMARY KEY(transport,chat_id,message_id));
+        CREATE TABLE IF NOT EXISTS transport_updates(
+          transport TEXT NOT NULL, update_id TEXT NOT NULL, status TEXT NOT NULL,
+          result_json TEXT NOT NULL, created_at TEXT NOT NULL,
+          PRIMARY KEY(transport,update_id));
         CREATE TABLE IF NOT EXISTS work_orders(
           id TEXT PRIMARY KEY, item_id TEXT NOT NULL REFERENCES content_items(id),
           stage TEXT NOT NULL, input_revision INTEGER,
@@ -555,6 +559,23 @@ class CoreV2:
         if not row:
             raise ValueError("reply is not attached to a Content OS material card")
         return dict(row)
+
+    def update_result(self, transport: str, update_id: str) -> dict | None:
+        row = self.db.execute(
+            "SELECT * FROM transport_updates WHERE transport=? AND update_id=?",
+            (transport, str(update_id)),
+        ).fetchone()
+        if not row:
+            return None
+        result = dict(row)
+        result["result"] = json.loads(result.pop("result_json"))
+        return result
+
+    def record_update(self, transport: str, update_id: str, status: str, result: dict) -> None:
+        self.db.execute(
+            "INSERT INTO transport_updates VALUES(?,?,?,?,?)",
+            (transport, str(update_id), status, canonical_json(result), utcnow()),
+        )
 
     def link_inbox(self, inbox_id: str, item_id: str, relation: str) -> None:
         if not self.db.execute("SELECT 1 FROM content_items WHERE id=?", (item_id,)).fetchone():
