@@ -44,14 +44,15 @@ for i, s in enumerate(slides, 1):
         bad.append(i)
         continue
     x, y, fw, fh = max(ok, key=lambda f: f[2] * f[3])
-    # YuNet's rectangle may include hair and background around a close portrait.
-    # Protect the actual facial-feature area, not the whole head: text may sit on
-    # hair or above the head, but never over eyes, nose, mouth, or central face.
-    inset_x = max(2, int(fw * .04))
-    inset_top = max(2, int(fh * .05))
-    inset_bottom = max(2, int(fh * .03))
-    face = (x + inset_x, y + inset_top,
-            x + fw - inset_x, y + fh - inset_bottom)
+    # Treat the detected face plus hair/forehead space as protected. A technically
+    # readable title over the head still looks accidental and was explicitly
+    # rejected by the owner; use the free background beside the portrait.
+    face = (
+        max(0, x - int(fw * .10)),
+        max(0, y - int(fh * .42)),
+        min(w, x + fw + int(fw * .10)),
+        min(h, y + fh + int(fh * .05)),
+    )
     boxes = report[i - 1].get('text_boxes', []) if i <= len(report) else []
     overlaps = []
     for box in boxes:

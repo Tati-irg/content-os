@@ -22,6 +22,10 @@ KNOWN_ICONS = {"moon", "heart", "bolt", "user", "users", "msg", "clock", "layers
                "alert", "target", "home", "brain", "check", "shield", "eye", "book"}
 VERIFIED_FACE_PHOTO = "1_k8VAjP_of1MKgzytj5PE19aZkkYC_wv"
 STORY_FEED_LABEL = "НОВЫЙ ПОСТ УЖЕ В ЛЕНТЕ"
+GENERIC_COVER_LABELS = {
+    "женщины", "мужчины", "отношения", "секс", "кейсы", "кейс", "наука",
+    "психология", "семья", "родительство", "тревога",
+}
 
 
 def parse_visual_payload(content: str) -> dict:
@@ -162,6 +166,34 @@ def validate_carousel_size(name: str, spec: dict) -> None:
         )
 
 
+def validate_visual_copy(name: str, spec: dict) -> None:
+    """Reject rubric badges and visibly underfilled internal carousel slides."""
+    slides = spec.get("slides") or []
+    if not slides:
+        raise ValueError(f"visual {name} has no slides")
+    cover = slides[0]
+    label = re.sub(r"[^a-zа-яё0-9 ]", "", str(cover.get("label", "")).lower()).strip()
+    if label in GENERIC_COVER_LABELS:
+        raise ValueError(
+            f"cover {name} uses rubric '{cover.get('label')}' as its accent. "
+            "The accent must carry a meaningful hook or tension, not name the topic."
+        )
+    if "carousel" not in name.lower():
+        return
+    for index, slide in enumerate(slides[1:-1], 2):
+        if slide.get("layout") in {"list", "steps", "quote"}:
+            continue
+        copy = " ".join(str(slide.get(field, "")) for field in ("heading", "body", "intro"))
+        copy = re.sub(r"\s+", " ", copy).strip()
+        sentences = len(re.findall(r"[.!?](?:\s|$)", copy))
+        if len(copy) < 115 or sentences < 2:
+            raise ValueError(
+                f"carousel {name} slide {index} is too sparse ({len(copy)} chars, "
+                f"{sentences} complete thoughts). Merge it with a related slide or "
+                "add a second substantive thought; do not stretch a slogan over a full slide."
+            )
+
+
 def validate_weekly_package(payload: dict) -> None:
     """A weekly production handoff must contain both main visual and Story for days 1–7."""
     expected = set(range(1, 8))
@@ -216,6 +248,7 @@ def _produce_visuals(content: str, revision_folder: Path,
             raise ValueError("visual spec must be an object")
         normalize_visual_spec(spec)
         validate_carousel_size(name, spec)
+        validate_visual_copy(name, spec)
         spec["photo_dir"] = str(photos)
         target = output / name
         target.mkdir(parents=True, exist_ok=True)

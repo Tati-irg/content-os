@@ -99,8 +99,8 @@ const T01 = {
     ? `<div class="s paper"><div class="mono" style="position:absolute;left:0;top:0;bottom:0;width:440px;${ph(s, 0, 2.4, [50, 40])}"></div>
        <div class="fit" style="position:absolute;left:440px;top:0;right:0;bottom:140px;padding:150px 64px 0 56px">
        ${s.heading ? `<div class="label" style="font-size:31px">${md(s.heading)}</div>` : ''}<div class="body" style="margin-top:44px;font-size:31px">${md(s.body)}</div></div>${T01.cnt(n, '#121214')}</div>`
-    : `<div class="s paper">${T01.pills('#121214')}<div class="fit" style="position:absolute;left:70px;right:70px;top:190px;bottom:150px">
-       ${s.heading ? `<div class="label">${md(s.heading)}</div>` : ''}<div class="body" style="margin-top:44px">${md(s.body)}</div></div>${T01.cnt(n, '#121214')}</div>`,
+    : `<div class="s paper">${T01.pills('#121214')}<div class="fit" style="position:absolute;left:70px;right:70px;top:190px;bottom:150px;display:flex;flex-direction:column;justify-content:center;gap:44px">
+       ${s.heading ? `<div><div class="label">${md(s.heading)}</div></div>` : ''}<div class="body">${md(s.body)}</div></div>${T01.cnt(n, '#121214')}</div>`,
   list: (s, n) => `<div class="s paper">${T01.pills('#121214')}<div class="fit" style="position:absolute;left:70px;right:70px;top:190px;bottom:150px">
      ${s.heading ? `<div class="label">${md(s.heading)}</div>` : ''}${s.intro ? `<div class="body" style="margin-top:36px">${md(s.intro)}</div>` : ''}
      <div style="margin-top:44px">${s.items.map((it, i) => `<div class="li"><div class="n">${String(i + 1).padStart(2, '0')}</div><div><div class="t">${md(it.title)}</div>${it.text ? `<div class="x">${md(it.text)}</div>` : ''}</div></div>`).join('')}</div></div>${T01.cnt(n, '#121214')}</div>`,
@@ -141,8 +141,8 @@ const T02 = {
     ? `<div class="s"><div style="position:absolute;right:0;top:0;bottom:0;width:440px;${ph(s, 0, 3.0, [60, 30])}"></div>${T02.num(n)}
        <div class="fit" style="position:absolute;left:80px;top:150px;width:520px;bottom:110px">${s.heading ? `<div class="h">${md(s.heading)}</div>` : ''}
        <div class="p" style="margin-top:36px">${md(s.body)}</div></div></div>`
-    : `<div class="s">${T02.num(n)}<div class="fit" style="position:absolute;left:80px;right:80px;top:150px;bottom:110px">${s.heading ? `<div class="h">${md(s.heading)}</div>` : ''}
-       <div class="p" style="margin-top:40px">${md(s.body)}</div></div></div>`,
+    : `<div class="s">${T02.num(n)}<div class="fit" style="position:absolute;left:80px;right:80px;top:150px;bottom:110px;display:flex;flex-direction:column;justify-content:center;gap:44px">${s.heading ? `<div class="h">${md(s.heading)}</div>` : ''}
+       <div class="p">${md(s.body)}</div></div></div>`,
   list: (s, n) => `<div class="s">${T02.num(n)}<div class="fit" style="position:absolute;left:80px;right:80px;top:150px;bottom:90px">
      ${s.heading ? `<div class="h">${md(s.heading)}</div>` : ''}${s.intro ? `<div class="p" style="margin:30px 0 0">${md(s.intro)}</div>` : ''}<div style="margin-top:40px">
      ${s.items.map(it => `<div class="row"><div class="bub">${icon(it.icon || 'check', 32)}</div><div><div class="t">${md(it.title)}</div>${it.text ? `<div class="x">${md(it.text)}</div>` : ''}</div></div>`).join('')}</div></div></div>`,

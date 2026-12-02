@@ -7,6 +7,7 @@ from unittest.mock import patch
 from coordinator.visual_production import (
     apply_face_autofix, normalize_visual_spec, parse_visual_payload, produce_visuals,
     synchronize_story_cover_photos, validate_carousel_size, validate_weekly_package,
+    validate_visual_copy,
 )
 
 
@@ -111,6 +112,31 @@ class VisualProductionTest(unittest.TestCase):
 
     def test_single_reels_cover_is_not_treated_as_carousel(self):
         validate_carousel_size("day-1-reels-cover", {"slides": [{}]})
+
+    def test_rejects_rubric_as_cover_accent(self):
+        with self.assertRaisesRegex(ValueError, "rubric 'СЕКС'"):
+            validate_visual_copy("day-1-cover", {"slides": [
+                {"layout": "cover", "title": "Почему пропало желание", "label": "СЕКС"}
+            ]})
+
+    def test_rejects_sparse_internal_text_slide(self):
+        spec = {"slides": [
+            {"layout": "cover", "title": "x", "label": "Скрытое напряжение"},
+            {"layout": "text", "heading": "Тело не обманешь", "body": "Оно всё помнит."},
+            {"layout": "cta", "heading": "Продолжим", "body": "x"},
+        ]}
+        with self.assertRaisesRegex(ValueError, "too sparse"):
+            validate_visual_copy("day-1-carousel", spec)
+
+    def test_accepts_two_substantive_thoughts_on_internal_slide(self):
+        body = ("Тело может блокировать влечение, когда рядом долго копится фоновая злость. "
+                "Это не приговор отношениям, а сигнал, что эмоциональный контакт требует внимания.")
+        spec = {"slides": [
+            {"layout": "cover", "title": "x", "label": "Скрытое напряжение"},
+            {"layout": "text", "heading": "Тело не обманешь", "body": body},
+            {"layout": "cta", "heading": "Продолжим", "body": "x"},
+        ]}
+        validate_visual_copy("day-1-carousel", spec)
 
     def test_weekly_package_requires_main_visual_and_story_for_every_day(self):
         complete = {
