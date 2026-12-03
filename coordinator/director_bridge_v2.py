@@ -22,6 +22,73 @@ INBOX_ITEM = re.compile(r"^/v2/inbox/([A-Za-z0-9_-]{1,96})$")
 MEDIA_GRANT = re.compile(r"^/v2/media/([A-Za-z0-9_-]{32,100})$")
 ACTION = "/v2/actions"
 OPENAPI = "/v2/openapi.json"
+MCP = "/mcp"
+
+
+def mcp_tools() -> list[dict]:
+    """Read-only tools exposed during the first, shadow migration phase."""
+    return [
+        {
+            "name": "list_editorial_inbox",
+            "description": (
+                "Read new and triaged materials received by Content OS from Telegram. "
+                "Use this before analysing the owner's saved ideas, voice notes and files."
+            ),
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "list_content_items",
+            "description": (
+                "Read the explicit Content OS content items and their current workflow states."
+            ),
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+    ]
+
+
+def mcp_dispatch(service: "DirectorServiceV2", token: str, request: dict) -> dict | None:
+    """Handle the stateless subset of Streamable HTTP MCP used by ChatGPT."""
+    method = str(request.get("method") or "")
+    request_id = request.get("id")
+    if method.startswith("notifications/"):
+        return None
+    if method == "initialize":
+        requested = (request.get("params") or {}).get("protocolVersion")
+        version = requested if isinstance(requested, str) else "2025-06-18"
+        result = {
+            "protocolVersion": version,
+            "capabilities": {"tools": {"listChanged": False}},
+            "serverInfo": {"name": "content-os", "version": "2.0.0"},
+        }
+    elif method == "ping":
+        result = {}
+    elif method == "tools/list":
+        result = {"tools": mcp_tools()}
+    elif method == "tools/call":
+        params = request.get("params") or {}
+        name = str(params.get("name") or "")
+        if name == "list_editorial_inbox":
+            value = {"items": service.list_inbox(token)}
+        elif name == "list_content_items":
+            value = {"items": service.list_items(token)}
+        else:
+            raise ValueError("unknown MCP tool")
+        result = {
+            "content": [{
+                "type": "text",
+                "text": json.dumps(value, ensure_ascii=False),
+            }],
+            "structuredContent": value,
+            "isError": False,
+        }
+    else:
+        return {
+            "jsonrpc": "2.0", "id": request_id,
+            "error": {"code": -32601, "message": "Method not found"},
+        }
+    return {"jsonrpc": "2.0", "id": request_id, "result": result}
 
 
 def openapi_schema(public_url: str) -> dict:
@@ -252,6 +319,8 @@ def handler_for(service: DirectorServiceV2):
         def do_GET(self):
             path = urlparse(self.path).path
             try:
+                if path == MCP:
+                    return self.json_response(405, {"error": "use Streamable HTTP POST"})
                 if path == OPENAPI:
                     public_url = os.environ.get(
                         "CONTENT_OS_V2_PUBLIC_URL", "http://localhost:8080"
@@ -288,6 +357,16 @@ def handler_for(service: DirectorServiceV2):
         def do_POST(self):
             path = urlparse(self.path).path
             try:
+                if path == MCP:
+                    request = self.body()
+                    response = mcp_dispatch(service, self.token(), request)
+                    if response is None:
+                        self.send_response(202)
+                        self.send_header("Cache-Control", "no-store")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                    return self.json_response(200, response)
                 if path == ACTION:
                     return self.json_response(200, service.action(self.token(), self.body()))
                 match = INBOX_ITEM.fullmatch(path)

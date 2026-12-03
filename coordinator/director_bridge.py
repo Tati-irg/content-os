@@ -59,7 +59,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        if self.path.split("?", 1)[0].startswith("/v2/") and V2_HANDLER:
+        if (self.path.split("?", 1)[0].startswith("/v2/") or
+                self.path.split("?", 1)[0] == "/mcp") and V2_HANDLER:
             return V2_HANDLER.do_GET(self)
         if self.path == "/health":
             return self._json(200, {"ok": True})
@@ -183,7 +184,8 @@ class Handler(BaseHTTPRequestHandler):
             db.close()
 
     def do_POST(self):
-        if self.path.split("?", 1)[0].startswith("/v2/") and V2_HANDLER:
+        if (self.path.split("?", 1)[0].startswith("/v2/") or
+                self.path.split("?", 1)[0] == "/mcp") and V2_HANDLER:
             return V2_HANDLER.do_POST(self)
         return self._json(404, {"error": "not_found"})
 
