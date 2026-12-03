@@ -296,7 +296,9 @@ def mcp_dispatch(service: "DirectorServiceV2", token: str, request: dict) -> dic
     elif method == "ping":
         result = {}
     elif method == "tools/list":
-        service.validate_reader(token)
+        # Tool definitions contain no private content and must be discoverable
+        # during the host's preflight scan. Authentication remains mandatory
+        # for every tools/call request that reads Content OS data.
         result = {"tools": mcp_tools()}
     elif method == "tools/call":
         params = request.get("params") or {}
