@@ -173,7 +173,7 @@ document.getElementById('connect').addEventListener('submit',function(event){{
   status.textContent='Подключаю…';
   button.disabled=true;
   const form=event.currentTarget;
-  setTimeout(function(){{HTMLFormElement.prototype.submit.call(form);}},0);
+  HTMLFormElement.prototype.submit.call(form);
 }});
 check();
 </script></html>"""
