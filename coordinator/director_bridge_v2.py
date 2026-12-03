@@ -8,6 +8,7 @@ import mimetypes
 import os
 from pathlib import Path
 import re
+import threading
 from urllib.parse import urlparse
 
 try:
@@ -26,8 +27,16 @@ class DirectorServiceV2:
     def __init__(self, core: CoreV2, storage: Path):
         self.core = core
         self.storage = Path(storage).resolve()
+        self.lock = threading.RLock()
+
+    def _locked(self, fn, *args, **kwargs):
+        with self.lock:
+            return fn(*args, **kwargs)
 
     def list_inbox(self, token: str) -> list[dict]:
+        return self._locked(self._list_inbox, token)
+
+    def _list_inbox(self, token: str) -> list[dict]:
         self.core.authorize_director(token, "inbox:read")
         result = []
         for item in self.core.inbox(("new", "triaged")):
@@ -40,6 +49,9 @@ class DirectorServiceV2:
         return result
 
     def attachment(self, token: str, inbox_id: str) -> Path:
+        return self._locked(self._attachment, token, inbox_id)
+
+    def _attachment(self, token: str, inbox_id: str) -> Path:
         self.core.authorize_director(token, "files:read")
         row = self.core.db.execute("SELECT attachment_path FROM inbox_items WHERE id=?",
                                    (inbox_id,)).fetchone()
@@ -51,6 +63,9 @@ class DirectorServiceV2:
         return path
 
     def triage(self, token: str, inbox_id: str, action: str) -> dict:
+        return self._locked(self._triage, token, inbox_id, action)
+
+    def _triage(self, token: str, inbox_id: str, action: str) -> dict:
         self.core.authorize_director(token, "inbox:write")
         status = {"triage": "triaged", "archive": "archived"}.get(action)
         if not status:
@@ -60,17 +75,26 @@ class DirectorServiceV2:
         return item
 
     def link(self, token: str, inbox_id: str, item_id: str, relation: str) -> dict:
+        return self._locked(self._link, token, inbox_id, item_id, relation)
+
+    def _link(self, token: str, inbox_id: str, item_id: str, relation: str) -> dict:
         self.core.authorize_director(token, "inbox:write")
         self.core.link_inbox(inbox_id, item_id, relation)
         return {"inbox_id": inbox_id, "item_id": item_id, "relation": relation, "status": "linked"}
 
     def list_items(self, token: str) -> list[dict]:
+        return self._locked(self._list_items, token)
+
+    def _list_items(self, token: str) -> list[dict]:
         self.core.authorize_director(token, "items:read")
         return [dict(row) for row in self.core.db.execute(
             "SELECT * FROM content_items ORDER BY slot_date,position"
         )]
 
     def granted_media(self, grant: str) -> tuple[Path, str]:
+        return self._locked(self._granted_media, grant)
+
+    def _granted_media(self, grant: str) -> tuple[Path, str]:
         row = self.core.resolve_media_grant(grant)
         path = Path(row["file_path"]).resolve()
         if self.storage not in path.parents or not path.is_file():
@@ -78,6 +102,9 @@ class DirectorServiceV2:
         return path, row["content_type"]
 
     def action(self, token: str, payload: dict) -> dict:
+        return self._locked(self._action, token, payload)
+
+    def _action(self, token: str, payload: dict) -> dict:
         """Apply one explicit, item-scoped director command; never infer 'latest'."""
         name = str(payload.get("action") or "")
         if name == "create_week":

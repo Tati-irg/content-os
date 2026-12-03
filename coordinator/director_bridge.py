@@ -10,6 +10,13 @@ from pathlib import Path
 import re
 import sqlite3
 
+try:
+    from core_v2 import CoreV2
+    from director_bridge_v2 import DirectorServiceV2, handler_for as v2_handler_for
+except ModuleNotFoundError:
+    from .core_v2 import CoreV2
+    from .director_bridge_v2 import DirectorServiceV2, handler_for as v2_handler_for
+
 
 ROOT = Path(os.environ.get("CONTENT_OS_STATE_DIR", "/data"))
 DB = ROOT / "orchestrator.sqlite3"
@@ -17,10 +24,29 @@ TOKEN_PATH = re.compile(r"^/director/([A-Za-z0-9_-]{32,100})$")
 VISUAL_PATH = re.compile(
     r"^/director/([A-Za-z0-9_-]{32,100})/visual/([A-Za-z0-9_-]{1,120})/(\d+)/(.+\.png)$"
 )
+V2_HANDLER = None
 
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "ContentOSDirectorBridge/1"
+
+    # Names expected by the v2 handler. Keeping these aliases here lets both
+    # APIs share one Railway port while legacy remains the live coordinator.
+    def json_response(self, status, payload):
+        return self._json(status, payload)
+
+    def token(self):
+        header = self.headers.get("Authorization", "")
+        return header.removeprefix("Bearer ").strip() if header.startswith("Bearer ") else ""
+
+    def body(self):
+        size = int(self.headers.get("Content-Length", "0"))
+        if size > 64 * 1024:
+            raise ValueError("request body too large")
+        value = json.loads(self.rfile.read(size) or b"{}")
+        if not isinstance(value, dict):
+            raise ValueError("JSON object required")
+        return value
 
     def _json(self, status, payload):
         body = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
@@ -33,6 +59,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if self.path.split("?", 1)[0].startswith("/v2/") and V2_HANDLER:
+            return V2_HANDLER.do_GET(self)
         if self.path == "/health":
             return self._json(200, {"ok": True})
         clean_path = self.path.split("?", 1)[0]
@@ -154,11 +182,21 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             db.close()
 
+    def do_POST(self):
+        if self.path.split("?", 1)[0].startswith("/v2/") and V2_HANDLER:
+            return V2_HANDLER.do_POST(self)
+        return self._json(404, {"error": "not_found"})
+
     def log_message(self, fmt, *args):
         print("director_bridge:", fmt % args, flush=True)
 
 
 def main():
+    global V2_HANDLER
+    v2_root = Path(os.environ.get("CONTENT_OS_V2_STATE_DIR", "/data/v2"))
+    v2_core = CoreV2(v2_root / "core.sqlite3")
+    v2_core.init()
+    V2_HANDLER = v2_handler_for(DirectorServiceV2(v2_core, v2_root))
     port = int(os.environ.get("PORT", "8080"))
     ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
 
