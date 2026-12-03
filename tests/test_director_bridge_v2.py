@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 
@@ -29,6 +30,25 @@ class DirectorBridgeV2Test(unittest.TestCase):
         self.assertTrue(item["attachment_available"])
         self.assertNotIn("attachment_path", item)
         self.assertEqual(self.service.attachment(self.token, "tg_1").read_bytes(), b"pdf")
+
+    def test_reads_live_legacy_inbox_during_reversible_migration(self):
+        legacy = self.root / "orchestrator.sqlite3"
+        db = sqlite3.connect(legacy)
+        db.execute("""CREATE TABLE editorial_inbox(
+            update_id INTEGER PRIMARY KEY, message_id INTEGER NOT NULL,
+            thread_id INTEGER, topic TEXT NOT NULL, kind TEXT NOT NULL,
+            text TEXT NOT NULL, local_path TEXT, status TEXT NOT NULL,
+            metadata_json TEXT NOT NULL, created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL)""")
+        db.execute("""INSERT INTO editorial_inbox VALUES(
+            42,7,11,'research','text','from telegram',NULL,'waiting_director',
+            '{}','2026-12-03T14:21:00Z','2026-12-03T14:21:00Z')""")
+        db.commit(); db.close()
+        service = DirectorServiceV2(self.core, self.root, legacy_db_path=legacy)
+        items = service.list_inbox(self.token)
+        legacy_item = next(item for item in items if item["id"] == "legacy-42")
+        self.assertEqual(legacy_item["text"], "from telegram")
+        self.assertEqual(legacy_item["status"], "new")
 
     def test_link_and_archive_are_explicit(self):
         linked = self.service.link(self.token, "tg_1", "a", "research_source")

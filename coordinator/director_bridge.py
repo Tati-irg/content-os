@@ -200,7 +200,9 @@ def main():
     v2_root = Path(os.environ.get("CONTENT_OS_V2_STATE_DIR", "/data/v2"))
     v2_core = CoreV2(v2_root / "core.sqlite3")
     v2_core.init()
-    V2_HANDLER = v2_handler_for(DirectorServiceV2(v2_core, v2_root))
+    V2_HANDLER = v2_handler_for(
+        DirectorServiceV2(v2_core, v2_root, legacy_db_path=DB)
+    )
     port = int(os.environ.get("PORT", "8080"))
     ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
 

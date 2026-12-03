@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import sqlite3
 import threading
 import time
 from urllib.parse import parse_qs, urlencode, urlparse
@@ -401,9 +402,11 @@ def openapi_schema(public_url: str) -> dict:
 
 
 class DirectorServiceV2:
-    def __init__(self, core: CoreV2, storage: Path):
+    def __init__(self, core: CoreV2, storage: Path,
+                 legacy_db_path: Path | None = None):
         self.core = core
         self.storage = Path(storage).resolve()
+        self.legacy_db_path = Path(legacy_db_path) if legacy_db_path else None
         self.lock = threading.RLock()
 
     def _locked(self, fn, *args, **kwargs):
@@ -435,6 +438,46 @@ class DirectorServiceV2:
             )
             item.pop("attachment_path", None)
             result.append(item)
+        # During the reversible migration the live Telegram coordinator still
+        # writes to the legacy database, while OAuth tokens live in Core v2.
+        # Expose that read-only inbox through the same MCP tool so an accepted
+        # Telegram message cannot disappear at the migration boundary.
+        if self.legacy_db_path and self.legacy_db_path.is_file():
+            db = sqlite3.connect(self.legacy_db_path)
+            db.row_factory = sqlite3.Row
+            try:
+                rows = db.execute(
+                    """SELECT update_id,message_id,thread_id,topic,kind,text,
+                              local_path,status,metadata_json,created_at,updated_at
+                       FROM editorial_inbox
+                       WHERE status IN ('waiting_director','triaged')
+                       ORDER BY created_at"""
+                ).fetchall()
+                existing = {item["id"] for item in result}
+                for row in rows:
+                    item_id = f"legacy-{row['update_id']}"
+                    if item_id in existing:
+                        continue
+                    path = Path(row["local_path"]).resolve() if row["local_path"] else None
+                    result.append({
+                        "id": item_id,
+                        "source": "telegram",
+                        "source_message_id": str(row["message_id"]),
+                        "kind": row["kind"],
+                        "text": row["text"],
+                        "status": "triaged" if row["status"] == "triaged" else "new",
+                        "created_at": row["created_at"],
+                        "updated_at": row["updated_at"],
+                        "topic": row["topic"],
+                        "thread_id": row["thread_id"],
+                        "metadata": json.loads(row["metadata_json"] or "{}"),
+                        "attachment_available": bool(
+                            path and self.legacy_db_path.parent.resolve() in path.parents
+                            and path.is_file()
+                        ),
+                    })
+            finally:
+                db.close()
         return result
 
     def attachment(self, token: str, inbox_id: str) -> Path:
