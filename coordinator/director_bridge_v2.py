@@ -169,8 +169,11 @@ token.addEventListener('input',check);
 document.getElementById('connect').addEventListener('submit',function(event){{
   check();
   if(button.disabled){{event.preventDefault();return;}}
+  event.preventDefault();
   status.textContent='Подключаю…';
   button.disabled=true;
+  const form=event.currentTarget;
+  setTimeout(function(){{HTMLFormElement.prototype.submit.call(form);}},0);
 }});
 check();
 </script></html>"""
