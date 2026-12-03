@@ -151,6 +151,7 @@ button{{background:#43a047;color:white;border:0;border-radius:8px}}button:disabl
 small{{color:#aaa}}#status{{min-height:1.5em;margin-top:10px;color:#ffca28}}</style>
 <h1>Подключить Content OS</h1><p>Разрешение: только чтение входящих материалов и карточек производства.</p>
 <form id="connect" method="post" action="/oauth/authorize">{hidden}
+<input type="hidden" name="response_mode" value="json">
 <label for="token">Вставь директорский ключ</label>
 <input id="token" type="password" name="director_token" required minlength="43" maxlength="43"
  pattern="[A-Za-z0-9_-]{{43}}" autocomplete="off" autocapitalize="none" spellcheck="false">
@@ -166,14 +167,27 @@ function check(){{
   button.disabled=!valid;
 }}
 token.addEventListener('input',check);
-document.getElementById('connect').addEventListener('submit',function(event){{
+document.getElementById('connect').addEventListener('submit',async function(event){{
   check();
   if(button.disabled){{event.preventDefault();return;}}
   event.preventDefault();
   status.textContent='Подключаю…';
   button.disabled=true;
   const form=event.currentTarget;
-  HTMLFormElement.prototype.submit.call(form);
+  try {{
+    const response=await fetch(form.action,{{
+      method:'POST',
+      headers:{{'Content-Type':'application/x-www-form-urlencoded'}},
+      body:new URLSearchParams(new FormData(form)).toString()
+    }});
+    const result=await response.json();
+    if(!response.ok || !result.redirect_to) throw new Error(result.error || 'Ошибка подключения');
+    status.textContent='Готово. Возвращаю в Codex…';
+    window.location.assign(result.redirect_to);
+  }} catch(error) {{
+    status.textContent='Ошибка: '+error.message;
+    button.disabled=false;
+  }}
 }});
 check();
 </script></html>"""
@@ -558,7 +572,7 @@ def handler_for(service: DirectorServiceV2):
                     page = oauth_authorize_page(parse_qs(urlparse(self.path).query))
                     return send_bytes(
                         self, 200, page.encode("utf-8"), "text/html; charset=utf-8",
-                        {"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'self'"},
+                        {"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'self'"},
                     )
                 if path == MCP:
                     return self.json_response(405, {"error": "use Streamable HTTP POST"})
@@ -607,6 +621,8 @@ def handler_for(service: DirectorServiceV2):
                     form = parse_qs(self.rfile.read(size).decode("utf-8"))
                     if path == "/oauth/authorize":
                         location = oauth_approve(service, form)
+                        if str((form.get("response_mode") or [""])[0]) == "json":
+                            return self.json_response(200, {"redirect_to": location})
                         self.send_response(303)
                         self.send_header("Location", location)
                         self.send_header("Cache-Control", "no-store")
