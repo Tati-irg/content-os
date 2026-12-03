@@ -1,7 +1,15 @@
 {
   "name": "content-os",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Private read-only editorial bridge for Tata's Content OS.",
   "skills": "./skills/",
-  "mcpServers": "./.mcp.json"
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Content OS",
+    "shortDescription": "Private read-only editorial bridge",
+    "longDescription": "Read and analyse Tata's Telegram intake and explicit Content OS production items.",
+    "developerName": "Content OS",
+    "category": "Productivity",
+    "capabilities": ["Read"]
+  }
 }
