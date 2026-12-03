@@ -1,9 +1,14 @@
 from pathlib import Path
+import base64
+import hashlib
 import tempfile
 import unittest
 
 from coordinator.core_v2 import CoreV2
-from coordinator.director_bridge_v2 import DirectorServiceV2, mcp_dispatch
+from coordinator.director_bridge_v2 import (
+    DirectorServiceV2, OAUTH_CLIENTS, mcp_dispatch, oauth_approve,
+    oauth_exchange, oauth_register,
+)
 
 
 class MCPV2Test(unittest.TestCase):
@@ -30,7 +35,7 @@ class MCPV2Test(unittest.TestCase):
             "params": {"protocolVersion": "2025-06-18"},
         })
         self.assertEqual(initialized["result"]["serverInfo"]["name"], "content-os")
-        listed = mcp_dispatch(self.service, "", {
+        listed = mcp_dispatch(self.service, self.token, {
             "jsonrpc": "2.0", "id": 2, "method": "tools/list",
         })
         self.assertEqual(
@@ -55,6 +60,27 @@ class MCPV2Test(unittest.TestCase):
                 "jsonrpc": "2.0", "id": 4, "method": "tools/call",
                 "params": {"name": "queue_publication", "arguments": {}},
             })
+
+    def test_oauth_pkce_exchanges_bootstrap_for_separate_reader_token(self):
+        redirect = "https://chatgpt.com/aip/callback"
+        client = oauth_register({"redirect_uris": [redirect]})
+        verifier = "v" * 64
+        challenge = base64.urlsafe_b64encode(
+            hashlib.sha256(verifier.encode()).digest()
+        ).decode().rstrip("=")
+        location = oauth_approve(self.service, {
+            "client_id": [client["client_id"]], "redirect_uri": [redirect],
+            "code_challenge": [challenge], "state": ["s"],
+            "director_token": [self.token],
+        })
+        code = location.split("code=", 1)[1].split("&", 1)[0]
+        result = oauth_exchange({
+            "code": [code], "client_id": [client["client_id"]],
+            "redirect_uri": [redirect], "code_verifier": [verifier],
+        })
+        self.assertNotEqual(result["access_token"], self.token)
+        self.service.validate_reader(result["access_token"])
+        OAUTH_CLIENTS.pop(client["client_id"], None)
 
 
 if __name__ == "__main__":

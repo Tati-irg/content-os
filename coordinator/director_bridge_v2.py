@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import base64
+import hashlib
+import html
 import json
 import mimetypes
 import os
 from pathlib import Path
 import re
+import secrets
 import threading
-from urllib.parse import urlparse
+import time
+from urllib.parse import parse_qs, urlencode, urlparse
 
 try:
     from core_v2 import CoreV2
@@ -23,6 +28,153 @@ MEDIA_GRANT = re.compile(r"^/v2/media/([A-Za-z0-9_-]{32,100})$")
 ACTION = "/v2/actions"
 OPENAPI = "/v2/openapi.json"
 MCP = "/mcp"
+OAUTH_CODES: dict[str, dict] = {}
+OAUTH_CLIENTS: dict[str, set[str]] = {}
+OAUTH_LOCK = threading.RLock()
+READ_ONLY_SCOPES = ("inbox:read", "items:read", "files:read")
+
+
+def public_url() -> str:
+    return os.environ.get("CONTENT_OS_V2_PUBLIC_URL", "http://localhost:8080").rstrip("/")
+
+
+def protected_resource_metadata() -> dict:
+    root = public_url()
+    return {
+        "resource": f"{root}/mcp",
+        "authorization_servers": [root],
+        "bearer_methods_supported": ["header"],
+        "scopes_supported": list(READ_ONLY_SCOPES),
+    }
+
+
+def authorization_server_metadata() -> dict:
+    root = public_url()
+    return {
+        "issuer": root,
+        "authorization_endpoint": f"{root}/oauth/authorize",
+        "token_endpoint": f"{root}/oauth/token",
+        "registration_endpoint": f"{root}/oauth/register",
+        "response_types_supported": ["code"],
+        "grant_types_supported": ["authorization_code"],
+        "code_challenge_methods_supported": ["S256"],
+        "token_endpoint_auth_methods_supported": ["none"],
+        "scopes_supported": list(READ_ONLY_SCOPES),
+    }
+
+
+def oauth_register(payload: dict) -> dict:
+    redirects = payload.get("redirect_uris")
+    if not isinstance(redirects, list) or not redirects:
+        raise ValueError("redirect_uris required")
+    clean = set()
+    for value in redirects:
+        parsed = urlparse(str(value))
+        if parsed.scheme != "https" or not parsed.netloc:
+            raise ValueError("HTTPS redirect URI required")
+        clean.add(str(value))
+    client_id = secrets.token_urlsafe(24)
+    with OAUTH_LOCK:
+        OAUTH_CLIENTS[client_id] = clean
+    return {
+        "client_id": client_id,
+        "client_id_issued_at": int(time.time()),
+        "redirect_uris": sorted(clean),
+        "token_endpoint_auth_method": "none",
+        "grant_types": ["authorization_code"],
+        "response_types": ["code"],
+    }
+
+
+def oauth_authorize_page(query: dict[str, list[str]]) -> str:
+    def one(name: str) -> str:
+        return str((query.get(name) or [""])[0])
+    client_id, redirect_uri = one("client_id"), one("redirect_uri")
+    challenge, state = one("code_challenge"), one("state")
+    with OAUTH_LOCK:
+        valid = redirect_uri in OAUTH_CLIENTS.get(client_id, set())
+    if not valid or not challenge or one("code_challenge_method") != "S256":
+        raise ValueError("invalid OAuth authorization request")
+    hidden = "".join(
+        f'<input type="hidden" name="{html.escape(name)}" value="{html.escape(value)}">'
+        for name, value in {
+            "client_id": client_id, "redirect_uri": redirect_uri,
+            "code_challenge": challenge, "state": state,
+        }.items()
+    )
+    return f"""<!doctype html><html lang="ru"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Content OS — подключение</title>
+<style>body{{font:18px system-ui;background:#111;color:#eee;max-width:620px;margin:12vh auto;padding:24px}}
+input,button{{box-sizing:border-box;width:100%;padding:14px;margin-top:12px;font-size:17px}}
+button{{background:#43a047;color:white;border:0;border-radius:8px}}small{{color:#aaa}}</style>
+<h1>Подключить Content OS</h1><p>Разрешение: только чтение входящих материалов и карточек производства.</p>
+<form method="post" action="/oauth/authorize">{hidden}
+<label>Вставь директорский ключ</label><input type="password" name="director_token" required autocomplete="off">
+<button type="submit">Подключить безопасно</button></form>
+<p><small>Редактирование, утверждение и публикация недоступны.</small></p></html>"""
+
+
+def oauth_approve(service: "DirectorServiceV2", form: dict[str, list[str]]) -> str:
+    def one(name: str) -> str:
+        return str((form.get(name) or [""])[0])
+    client_id, redirect_uri = one("client_id"), one("redirect_uri")
+    with OAUTH_LOCK:
+        valid = redirect_uri in OAUTH_CLIENTS.get(client_id, set())
+    if not valid:
+        raise ValueError("invalid OAuth client")
+    access_token = service.oauth_access_token(one("director_token"))
+    code = secrets.token_urlsafe(32)
+    with OAUTH_LOCK:
+        OAUTH_CODES[code] = {
+            "client_id": client_id, "redirect_uri": redirect_uri,
+            "challenge": one("code_challenge"), "access_token": access_token,
+            "expires": time.time() + 300,
+        }
+    return redirect_uri + ("&" if "?" in redirect_uri else "?") + urlencode({
+        "code": code, "state": one("state")
+    })
+
+
+def oauth_exchange(form: dict[str, list[str]]) -> dict:
+    def one(name: str) -> str:
+        return str((form.get(name) or [""])[0])
+    code = one("code")
+    with OAUTH_LOCK:
+        record = OAUTH_CODES.pop(code, None)
+    if not record or record["expires"] < time.time():
+        raise ValueError("invalid or expired authorization code")
+    if record["client_id"] != one("client_id") or record["redirect_uri"] != one("redirect_uri"):
+        raise ValueError("OAuth client mismatch")
+    verifier = one("code_verifier")
+    digest = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    if not secrets.compare_digest(digest, record["challenge"]):
+        raise ValueError("PKCE verification failed")
+    return {
+        "access_token": record["access_token"], "token_type": "Bearer",
+        "scope": " ".join(READ_ONLY_SCOPES),
+    }
+
+
+def send_bytes(handler, status: int, data: bytes, content_type: str, headers=None) -> None:
+    handler.send_response(status)
+    handler.send_header("Content-Type", content_type)
+    handler.send_header("Cache-Control", "no-store")
+    handler.send_header("X-Content-Type-Options", "nosniff")
+    for name, value in (headers or {}).items():
+        handler.send_header(name, value)
+    handler.send_header("Content-Length", str(len(data)))
+    handler.end_headers()
+    handler.wfile.write(data)
+
+
+def send_oauth_required(handler) -> None:
+    metadata = f"{public_url()}/.well-known/oauth-protected-resource/mcp"
+    send_bytes(
+        handler, 401, b'{"error":"authorization_required"}',
+        "application/json; charset=utf-8",
+        {"WWW-Authenticate": f'Bearer resource_metadata="{metadata}"'},
+    )
 
 
 def mcp_tools() -> list[dict]:
@@ -65,6 +217,7 @@ def mcp_dispatch(service: "DirectorServiceV2", token: str, request: dict) -> dic
     elif method == "ping":
         result = {}
     elif method == "tools/list":
+        service.validate_reader(token)
         result = {"tools": mcp_tools()}
     elif method == "tools/call":
         params = request.get("params") or {}
@@ -175,6 +328,18 @@ class DirectorServiceV2:
     def _locked(self, fn, *args, **kwargs):
         with self.lock:
             return fn(*args, **kwargs)
+
+    def oauth_access_token(self, bootstrap_token: str) -> str:
+        """Exchange an operator-held reader token for a separate revocable token."""
+        with self.lock:
+            for scope in READ_ONLY_SCOPES:
+                self.core.authorize_director(bootstrap_token, scope)
+            return self.core.issue_director_token("Content OS MCP", list(READ_ONLY_SCOPES))
+
+    def validate_reader(self, token: str) -> None:
+        with self.lock:
+            self.core.authorize_director(token, "inbox:read")
+            self.core.authorize_director(token, "items:read")
 
     def list_inbox(self, token: str) -> list[dict]:
         return self._locked(self._list_inbox, token)
@@ -319,6 +484,17 @@ def handler_for(service: DirectorServiceV2):
         def do_GET(self):
             path = urlparse(self.path).path
             try:
+                if path in ("/.well-known/oauth-protected-resource",
+                            "/.well-known/oauth-protected-resource/mcp"):
+                    return self.json_response(200, protected_resource_metadata())
+                if path == "/.well-known/oauth-authorization-server":
+                    return self.json_response(200, authorization_server_metadata())
+                if path == "/oauth/authorize":
+                    page = oauth_authorize_page(parse_qs(urlparse(self.path).query))
+                    return send_bytes(
+                        self, 200, page.encode("utf-8"), "text/html; charset=utf-8",
+                        {"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'"},
+                    )
                 if path == MCP:
                     return self.json_response(405, {"error": "use Streamable HTTP POST"})
                 if path == OPENAPI:
@@ -357,9 +533,30 @@ def handler_for(service: DirectorServiceV2):
         def do_POST(self):
             path = urlparse(self.path).path
             try:
+                if path == "/oauth/register":
+                    return self.json_response(201, oauth_register(self.body()))
+                if path in ("/oauth/authorize", "/oauth/token"):
+                    size = int(self.headers.get("Content-Length", "0"))
+                    if size > 64 * 1024:
+                        raise ValueError("request body too large")
+                    form = parse_qs(self.rfile.read(size).decode("utf-8"))
+                    if path == "/oauth/authorize":
+                        location = oauth_approve(service, form)
+                        self.send_response(303)
+                        self.send_header("Location", location)
+                        self.send_header("Cache-Control", "no-store")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                    return self.json_response(200, oauth_exchange(form))
                 if path == MCP:
                     request = self.body()
-                    response = mcp_dispatch(service, self.token(), request)
+                    try:
+                        response = mcp_dispatch(service, self.token(), request)
+                    except ValueError as exc:
+                        if "director token" in str(exc) or "scope denied" in str(exc):
+                            return send_oauth_required(self)
+                        raise
                     if response is None:
                         self.send_response(202)
                         self.send_header("Cache-Control", "no-store")
