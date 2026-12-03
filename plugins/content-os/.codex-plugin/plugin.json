@@ -1,0 +1,7 @@
+{
+  "name": "content-os",
+  "version": "1.0.0",
+  "description": "Private read-only editorial bridge for Tata's Content OS.",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json"
+}

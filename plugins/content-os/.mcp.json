@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "content_os": {
+      "type": "streamable-http",
+      "url": "https://content-os-production-489f8ad1.up.railway.app/mcp"
+    }
+  }
+}
