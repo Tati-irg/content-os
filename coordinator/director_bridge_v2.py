@@ -34,6 +34,34 @@ OAUTH_LOCK = threading.RLock()
 READ_ONLY_SCOPES = ("inbox:read", "items:read", "files:read")
 
 
+def _oauth_clients_path() -> Path:
+    root = Path(os.environ.get("CONTENT_OS_V2_STATE_DIR", "/tmp/content-os-v2"))
+    return root / "oauth_clients.json"
+
+
+def _load_oauth_clients_locked() -> None:
+    path = _oauth_clients_path()
+    if not path.exists():
+        return
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(saved, dict):
+            for client_id, redirects in saved.items():
+                if isinstance(client_id, str) and isinstance(redirects, list):
+                    OAUTH_CLIENTS[client_id] = {str(value) for value in redirects}
+    except (OSError, ValueError):
+        return
+
+
+def _save_oauth_clients_locked() -> None:
+    path = _oauth_clients_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    payload = {key: sorted(values) for key, values in OAUTH_CLIENTS.items()}
+    temporary.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    temporary.replace(path)
+
+
 def public_url() -> str:
     return os.environ.get("CONTENT_OS_V2_PUBLIC_URL", "http://localhost:8080").rstrip("/")
 
@@ -75,7 +103,9 @@ def oauth_register(payload: dict) -> dict:
         clean.add(str(value))
     client_id = secrets.token_urlsafe(24)
     with OAUTH_LOCK:
+        _load_oauth_clients_locked()
         OAUTH_CLIENTS[client_id] = clean
+        _save_oauth_clients_locked()
     return {
         "client_id": client_id,
         "client_id_issued_at": int(time.time()),
@@ -92,7 +122,17 @@ def oauth_authorize_page(query: dict[str, list[str]]) -> str:
     client_id, redirect_uri = one("client_id"), one("redirect_uri")
     challenge, state = one("code_challenge"), one("state")
     with OAUTH_LOCK:
+        _load_oauth_clients_locked()
         valid = redirect_uri in OAUTH_CLIENTS.get(client_id, set())
+        # Recover public DCR clients issued before OAuth registrations became
+        # persistent. PKCE and the director credential are still mandatory.
+        parsed_redirect = urlparse(redirect_uri)
+        if (not valid and client_id and parsed_redirect.scheme == "https"
+                and parsed_redirect.netloc and challenge
+                and one("code_challenge_method") == "S256"):
+            OAUTH_CLIENTS[client_id] = {redirect_uri}
+            _save_oauth_clients_locked()
+            valid = True
     if not valid or not challenge or one("code_challenge_method") != "S256":
         raise ValueError("invalid OAuth authorization request")
     hidden = "".join(
@@ -141,6 +181,7 @@ def oauth_approve(service: "DirectorServiceV2", form: dict[str, list[str]]) -> s
         return str((form.get(name) or [""])[0])
     client_id, redirect_uri = one("client_id"), one("redirect_uri")
     with OAUTH_LOCK:
+        _load_oauth_clients_locked()
         valid = redirect_uri in OAUTH_CLIENTS.get(client_id, set())
     if not valid:
         raise ValueError("invalid OAuth client")
