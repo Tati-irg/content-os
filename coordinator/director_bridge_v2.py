@@ -107,12 +107,33 @@ def oauth_authorize_page(query: dict[str, list[str]]) -> str:
 <title>Content OS — подключение</title>
 <style>body{{font:18px system-ui;background:#111;color:#eee;max-width:620px;margin:12vh auto;padding:24px}}
 input,button{{box-sizing:border-box;width:100%;padding:14px;margin-top:12px;font-size:17px}}
-button{{background:#43a047;color:white;border:0;border-radius:8px}}small{{color:#aaa}}</style>
+button{{background:#43a047;color:white;border:0;border-radius:8px}}button:disabled{{background:#555}}
+small{{color:#aaa}}#status{{min-height:1.5em;margin-top:10px;color:#ffca28}}</style>
 <h1>Подключить Content OS</h1><p>Разрешение: только чтение входящих материалов и карточек производства.</p>
-<form method="post" action="/oauth/authorize">{hidden}
-<label>Вставь директорский ключ</label><input type="password" name="director_token" required autocomplete="off">
-<button type="submit">Подключить безопасно</button></form>
-<p><small>Редактирование, утверждение и публикация недоступны.</small></p></html>"""
+<form id="connect" method="post" action="/oauth/authorize">{hidden}
+<label for="token">Вставь директорский ключ</label>
+<input id="token" type="password" name="director_token" required minlength="43" maxlength="43"
+ pattern="[A-Za-z0-9_-]{{43}}" autocomplete="off" autocapitalize="none" spellcheck="false">
+<div id="status">Введено: 0 из 43 символов</div>
+<button id="submit" type="submit" disabled>Подключить безопасно</button></form>
+<p><small>Нужны только 43 символа самого ключа — без кавычек, скобок и подписи token. Редактирование, утверждение и публикация недоступны.</small></p>
+<script>
+const token=document.getElementById('token'), status=document.getElementById('status'), button=document.getElementById('submit');
+function check(){{
+  token.value=token.value.trim();
+  const valid=/^[A-Za-z0-9_-]{{43}}$/.test(token.value);
+  status.textContent=valid?'Ключ заполнен полностью. Можно подключать.':`Введено: ${{token.value.length}} из 43 символов`;
+  button.disabled=!valid;
+}}
+token.addEventListener('input',check);
+document.getElementById('connect').addEventListener('submit',function(event){{
+  check();
+  if(button.disabled){{event.preventDefault();return;}}
+  status.textContent='Подключаю…';
+  button.disabled=true;
+}});
+check();
+</script></html>"""
 
 
 def oauth_approve(service: "DirectorServiceV2", form: dict[str, list[str]]) -> str:
@@ -493,7 +514,7 @@ def handler_for(service: DirectorServiceV2):
                     page = oauth_authorize_page(parse_qs(urlparse(self.path).query))
                     return send_bytes(
                         self, 200, page.encode("utf-8"), "text/html; charset=utf-8",
-                        {"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'"},
+                        {"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'self'"},
                     )
                 if path == MCP:
                     return self.json_response(405, {"error": "use Streamable HTTP POST"})
