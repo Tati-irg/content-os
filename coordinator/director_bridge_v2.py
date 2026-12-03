@@ -21,6 +21,82 @@ INBOX_ATTACHMENT = re.compile(r"^/v2/inbox/([A-Za-z0-9_-]{1,96})/attachment$")
 INBOX_ITEM = re.compile(r"^/v2/inbox/([A-Za-z0-9_-]{1,96})$")
 MEDIA_GRANT = re.compile(r"^/v2/media/([A-Za-z0-9_-]{32,100})$")
 ACTION = "/v2/actions"
+OPENAPI = "/v2/openapi.json"
+
+
+def openapi_schema(public_url: str) -> dict:
+    """Small, explicit contract for an AI director connector."""
+    return {
+        "openapi": "3.1.0",
+        "info": {"title": "Content OS Director v2", "version": "2.0.0"},
+        "servers": [{"url": public_url.rstrip("/")}],
+        "components": {
+            "securitySchemes": {
+                "directorBearer": {"type": "http", "scheme": "bearer"}
+            },
+            "schemas": {
+                "DirectorAction": {
+                    "type": "object",
+                    "additionalProperties": True,
+                    "required": ["action"],
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": [
+                                "create_week", "create_item", "revise_text",
+                                "revise_visual", "approve", "queue_publication"
+                            ],
+                        }
+                    },
+                }
+            },
+        },
+        "security": [{"directorBearer": []}],
+        "paths": {
+            "/v2/inbox": {
+                "get": {
+                    "operationId": "listEditorialInbox",
+                    "summary": "List new and triaged Telegram intake items",
+                    "responses": {"200": {"description": "Inbox items"}},
+                }
+            },
+            "/v2/items": {
+                "get": {
+                    "operationId": "listContentItems",
+                    "summary": "List explicit Content OS materials",
+                    "responses": {"200": {"description": "Content items"}},
+                }
+            },
+            "/v2/inbox/{inbox_id}": {
+                "post": {
+                    "operationId": "updateInboxItem",
+                    "summary": "Triage, archive, or link one exact inbox item",
+                    "parameters": [{
+                        "name": "inbox_id", "in": "path", "required": True,
+                        "schema": {"type": "string"},
+                    }],
+                    "requestBody": {
+                        "required": True,
+                        "content": {"application/json": {"schema": {"type": "object"}}},
+                    },
+                    "responses": {"200": {"description": "Updated inbox item"}},
+                }
+            },
+            "/v2/actions": {
+                "post": {
+                    "operationId": "applyDirectorAction",
+                    "summary": "Apply one explicit item-scoped director action",
+                    "requestBody": {
+                        "required": True,
+                        "content": {"application/json": {
+                            "schema": {"$ref": "#/components/schemas/DirectorAction"}
+                        }},
+                    },
+                    "responses": {"200": {"description": "Action result"}},
+                }
+            },
+        },
+    }
 
 
 class DirectorServiceV2:
@@ -176,6 +252,13 @@ def handler_for(service: DirectorServiceV2):
         def do_GET(self):
             path = urlparse(self.path).path
             try:
+                if path == OPENAPI:
+                    public_url = os.environ.get(
+                        "CONTENT_OS_V2_PUBLIC_URL", "http://localhost:8080"
+                    )
+                    return self.json_response(200, openapi_schema(public_url))
+                if path == "/v2/health":
+                    return self.json_response(200, {"ok": True, "version": 2})
                 if path == "/health":
                     return self.json_response(200, {"ok": True, "version": 2})
                 if path == "/v2/inbox":
