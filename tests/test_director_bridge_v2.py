@@ -6,6 +6,7 @@ import unittest
 
 from coordinator.core_v2 import CoreV2
 from coordinator.director_bridge_v2 import DirectorServiceV2
+from coordinator.orchestrator import Orchestrator
 
 
 class DirectorBridgeV2Test(unittest.TestCase):
@@ -152,6 +153,31 @@ class DirectorBridgeV2Test(unittest.TestCase):
         self.assertTrue(result["approval_id"].startswith("ap_"))
         with self.assertRaises((KeyError, ValueError)):
             self.service.action(write, {"action": "revise_text", "content": "ambiguous"})
+
+    def test_live_mcp_token_can_start_item_but_cannot_publish_without_exact_phrase(self):
+        legacy_root = self.root / "legacy"
+        legacy = Orchestrator(legacy_root); legacy.init(); legacy.db.close()
+        token = self.core.issue_director_token(
+            "Content OS MCP", ["inbox:read", "items:read", "files:read"]
+        )
+        service = DirectorServiceV2(
+            self.core, self.root, legacy_db_path=legacy_root / "orchestrator.sqlite3"
+        )
+        created = service.legacy_action(token, "start_production_item", {
+            "item_id": "mcp-item", "cycle_id": "C2026-12-07",
+            "brief": "Тестовая карточка без публикации", "kind": "post",
+        })
+        self.assertEqual(created["id"], "mcp-item")
+        check = Orchestrator(legacy_root)
+        try:
+            self.assertEqual(check.status("mcp-item")["state"], "queued")
+            self.assertEqual(check.db.execute("SELECT COUNT(*) FROM publications").fetchone()[0], 0)
+        finally:
+            check.db.close()
+        with self.assertRaisesRegex(ValueError, "exact confirmation"):
+            service.legacy_action(token, "publish_authorized_item", {
+                "item_id": "mcp-item", "confirmation": "публикуй"
+            })
 
 
 if __name__ == "__main__":

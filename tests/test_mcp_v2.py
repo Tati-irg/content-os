@@ -40,9 +40,13 @@ class MCPV2Test(unittest.TestCase):
         })
         self.assertEqual(
             {tool["name"] for tool in listed["result"]["tools"]},
-            {"list_editorial_inbox", "list_content_items"},
+            {"list_editorial_inbox", "list_content_items", "start_production_item",
+             "revise_production_item", "record_gate_decision", "publish_authorized_item"},
         )
-        self.assertTrue(all(x["annotations"]["readOnlyHint"] for x in listed["result"]["tools"]))
+        by_name = {tool["name"]: tool for tool in listed["result"]["tools"]}
+        self.assertTrue(by_name["list_editorial_inbox"]["annotations"]["readOnlyHint"])
+        self.assertFalse(by_name["start_production_item"]["annotations"]["readOnlyHint"])
+        self.assertTrue(by_name["publish_authorized_item"]["annotations"]["destructiveHint"])
 
     def test_calls_require_token_and_return_structured_content(self):
         request = {

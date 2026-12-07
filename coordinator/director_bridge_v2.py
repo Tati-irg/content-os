@@ -33,6 +33,8 @@ OAUTH_CODES: dict[str, dict] = {}
 OAUTH_CLIENTS: dict[str, set[str]] = {}
 OAUTH_LOCK = threading.RLock()
 READ_ONLY_SCOPES = ("inbox:read", "items:read", "files:read")
+WRITE_SCOPES = ("inbox:write", "items:write", "release:write")
+MCP_SCOPES = READ_ONLY_SCOPES + WRITE_SCOPES
 
 
 def _oauth_clients_path() -> Path:
@@ -73,7 +75,7 @@ def protected_resource_metadata() -> dict:
         "resource": f"{root}/mcp",
         "authorization_servers": [root],
         "bearer_methods_supported": ["header"],
-        "scopes_supported": list(READ_ONLY_SCOPES),
+        "scopes_supported": list(MCP_SCOPES),
     }
 
 
@@ -88,7 +90,7 @@ def authorization_server_metadata() -> dict:
         "grant_types_supported": ["authorization_code"],
         "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["none"],
-        "scopes_supported": list(READ_ONLY_SCOPES),
+        "scopes_supported": list(MCP_SCOPES),
     }
 
 
@@ -150,7 +152,7 @@ def oauth_authorize_page(query: dict[str, list[str]]) -> str:
 input,button{{box-sizing:border-box;width:100%;padding:14px;margin-top:12px;font-size:17px}}
 button{{background:#43a047;color:white;border:0;border-radius:8px}}button:disabled{{background:#555}}
 small{{color:#aaa}}#status{{min-height:1.5em;margin-top:10px;color:#ffca28}}</style>
-<h1>Подключить Content OS</h1><p>Разрешение: только чтение входящих материалов и карточек производства.</p>
+<h1>Подключить Content OS</h1><p>Разрешение: работа с входящими и карточками производства. Выпуск возможен только после отдельного точного разрешения.</p>
 <form id="connect" method="post" action="/oauth/authorize">{hidden}
 <input type="hidden" name="response_mode" value="json">
 <label for="token">Вставь директорский ключ</label>
@@ -158,7 +160,7 @@ small{{color:#aaa}}#status{{min-height:1.5em;margin-top:10px;color:#ffca28}}</st
  pattern="[A-Za-z0-9_-]{{43}}" autocomplete="off" autocapitalize="none" spellcheck="false">
 <div id="status">Введено: 0 из 43 символов</div>
 <button id="submit" type="submit" disabled>Подключить безопасно</button></form>
-<p><small>Нужны только 43 символа самого ключа — без кавычек, скобок и подписи token. Редактирование, утверждение и публикация недоступны.</small></p>
+<p><small>Нужны только 43 символа самого ключа — без кавычек, скобок и подписи token. Публикация без отдельной фразы «Утверждаю, публикуй» заблокирована.</small></p>
 <script>
 const token=document.getElementById('token'), status=document.getElementById('status'), button=document.getElementById('submit');
 function check(){{
@@ -232,7 +234,7 @@ def oauth_exchange(form: dict[str, list[str]]) -> dict:
         raise ValueError("PKCE verification failed")
     return {
         "access_token": record["access_token"], "token_type": "Bearer",
-        "scope": " ".join(READ_ONLY_SCOPES),
+        "scope": " ".join(MCP_SCOPES),
     }
 
 
@@ -258,7 +260,7 @@ def send_oauth_required(handler) -> None:
 
 
 def mcp_tools() -> list[dict]:
-    """Read-only tools exposed during the first, shadow migration phase."""
+    """Director tools. Every mutation addresses one explicit item."""
     return [
         {
             "name": "list_editorial_inbox",
@@ -278,6 +280,64 @@ def mcp_tools() -> list[dict]:
             ),
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
             "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "start_production_item",
+            "description": (
+                "Create one explicit production item and start the guarded Content OS workflow. "
+                "Never call this merely to save a reference or brainstorm."
+            ),
+            "inputSchema": {
+                "type": "object", "additionalProperties": False,
+                "required": ["item_id", "cycle_id", "brief"],
+                "properties": {
+                    "item_id": {"type": "string"}, "cycle_id": {"type": "string"},
+                    "brief": {"type": "string"}, "kind": {"type": "string"},
+                    "factcheck_required": {"type": "boolean"},
+                },
+            },
+            "annotations": {"readOnlyHint": False, "destructiveHint": False},
+        },
+        {
+            "name": "revise_production_item",
+            "description": "Create a new revision of one exact production item from explicit feedback.",
+            "inputSchema": {
+                "type": "object", "additionalProperties": False,
+                "required": ["item_id", "feedback"],
+                "properties": {"item_id": {"type": "string"}, "feedback": {"type": "string"}},
+            },
+            "annotations": {"readOnlyHint": False, "destructiveHint": False},
+        },
+        {
+            "name": "record_gate_decision",
+            "description": (
+                "Record Tatyana's explicit approval or rejection for one exact item and gate. "
+                "This never publishes by itself."
+            ),
+            "inputSchema": {
+                "type": "object", "additionalProperties": False,
+                "required": ["item_id", "gate", "decision", "note"],
+                "properties": {
+                    "item_id": {"type": "string"},
+                    "gate": {"type": "string", "enum": ["gate_research", "gate1", "gate_text", "gate2", "release"]},
+                    "decision": {"type": "string", "enum": ["approved", "rejected"]},
+                    "note": {"type": "string"},
+                },
+            },
+            "annotations": {"readOnlyHint": False, "destructiveHint": False},
+        },
+        {
+            "name": "publish_authorized_item",
+            "description": (
+                "Queue an already release-authorized ready Reels item in the existing autopublisher. "
+                "Requires the exact confirmation phrase «Утверждаю, публикуй»."
+            ),
+            "inputSchema": {
+                "type": "object", "additionalProperties": False,
+                "required": ["item_id", "confirmation"],
+                "properties": {"item_id": {"type": "string"}, "confirmation": {"type": "string"}},
+            },
+            "annotations": {"readOnlyHint": False, "destructiveHint": True},
         },
     ]
 
@@ -312,6 +372,9 @@ def mcp_dispatch(service: "DirectorServiceV2", token: str, request: dict) -> dic
         elif name == "list_content_items":
             value = {"context": service.director_context(),
                      "items": service.list_items(token)}
+        elif name in {"start_production_item", "revise_production_item",
+                      "record_gate_decision", "publish_authorized_item"}:
+            value = service.legacy_action(token, name, params.get("arguments") or {})
         else:
             raise ValueError("unknown MCP tool")
         result = {
@@ -412,6 +475,14 @@ class DirectorServiceV2:
         self.storage = Path(storage).resolve()
         self.legacy_db_path = Path(legacy_db_path) if legacy_db_path else None
         self.lock = threading.RLock()
+        # The installed private MCP connection used to be read-only. Upgrade
+        # only tokens issued specifically to that connection; operator keys and
+        # unrelated reader tokens keep their original scopes.
+        if self.legacy_db_path:
+            self.core.db.execute(
+                "UPDATE director_tokens SET scopes_json=? WHERE label='Content OS MCP' AND status='active'",
+                (json.dumps(sorted(MCP_SCOPES), ensure_ascii=False, separators=(",", ":")),),
+            )
 
     def _locked(self, fn, *args, **kwargs):
         with self.lock:
@@ -433,11 +504,52 @@ class DirectorServiceV2:
             )
 
     def oauth_access_token(self, bootstrap_token: str) -> str:
-        """Exchange an operator-held reader token for a separate revocable token."""
+        """Exchange the private bootstrap key for a separate revocable MCP token."""
         with self.lock:
             for scope in READ_ONLY_SCOPES:
                 self.core.authorize_director(bootstrap_token, scope)
-            return self.core.issue_director_token("Content OS MCP", list(READ_ONLY_SCOPES))
+            scopes = MCP_SCOPES if self.legacy_db_path else READ_ONLY_SCOPES
+            return self.core.issue_director_token("Content OS MCP", list(scopes))
+
+    def legacy_action(self, token: str, name: str, arguments: dict) -> dict:
+        """Apply a guarded command to the live legacy coordinator."""
+        if not self.legacy_db_path:
+            raise ValueError("live production coordinator is unavailable")
+        required = "release:write" if name in {"record_gate_decision", "publish_authorized_item"} else "items:write"
+        self.core.authorize_director(token, required)
+        try:
+            from orchestrator import Orchestrator
+        except ModuleNotFoundError:
+            from .orchestrator import Orchestrator
+        app = Orchestrator(self.legacy_db_path.parent)
+        try:
+            item_id = str(arguments.get("item_id") or "").strip()
+            if not item_id:
+                raise ValueError("item_id is required")
+            if name == "start_production_item":
+                brief = str(arguments.get("brief") or "").strip()
+                if not brief:
+                    raise ValueError("brief is required")
+                payload = {"brief": brief, "content_kind": str(arguments.get("kind") or "post")}
+                return app.submit(item_id, str(arguments.get("cycle_id") or "").strip(), payload,
+                                  bool(arguments.get("factcheck_required", True)),
+                                  f"mcp:{item_id}")
+            if name == "revise_production_item":
+                feedback = str(arguments.get("feedback") or "").strip()
+                if not feedback:
+                    raise ValueError("feedback is required")
+                return app.revise(item_id, {"director_feedback": feedback})
+            if name == "record_gate_decision":
+                return app.decide(item_id, str(arguments.get("gate") or ""),
+                                  str(arguments.get("decision") or ""), "Tata",
+                                  str(arguments.get("note") or ""))
+            if name == "publish_authorized_item":
+                if str(arguments.get("confirmation") or "").strip() != "Утверждаю, публикуй":
+                    raise ValueError("exact confirmation «Утверждаю, публикуй» is required")
+                return app.queue_ready_reels_publication(item_id)
+            raise ValueError("unsupported live director action")
+        finally:
+            app.db.close()
 
     def validate_reader(self, token: str) -> None:
         with self.lock:
