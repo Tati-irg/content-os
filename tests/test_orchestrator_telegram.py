@@ -156,6 +156,36 @@ class Telegram(unittest.TestCase):
             app.queue_ready_reels_publication("ready-reels-retry")
         self.assertEqual(Path(release.call_args.args[2]), prepared)
 
+    def test_release_queues_approved_carousel_once(self):
+        app = self.app(); app.init()
+        workspace = self.root / "assets" / "carousel-1"
+        visual = workspace / "v1" / "visual_files"; visual.mkdir(parents=True)
+        (visual / "01.jpg").write_bytes(b"one")
+        (visual / "02.jpg").write_bytes(b"two")
+        stamp = orchestrator.now()
+        app.db.execute(
+            """INSERT INTO assets
+               (id,cycle_id,state,factcheck_required,workspace,input_json,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?,?)""",
+            ("carousel-1", "cycle", "release_authorized", 0, str(workspace),
+             json.dumps({"content_kind": "carousel", "publication_caption": "Caption",
+                         "publication_networks": ["ig", "tg"]}), stamp, stamp),
+        )
+        for gate in ("gate2", "release"):
+            app.db.execute(
+                """INSERT INTO decisions(asset_id,revision,gate,decision,actor,note,created_at)
+                   VALUES(?,1,?,'approved','tata','approved',?)""",
+                ("carousel-1", gate, stamp),
+            )
+        queued = {"slot_id": "carousel-1-v1", "commit": "abc", "manifest": {}}
+        with patch.object(orchestrator, "queue_autopost_bundle", return_value=queued) as release:
+            result = app.queue_authorized_publication("carousel-1")
+        self.assertEqual(result["status"], "queued_for_publication")
+        self.assertEqual([path.name for path in release.call_args.args[1]], ["01.jpg", "02.jpg"])
+        self.assertEqual(release.call_args.kwargs["networks"], ["ig", "tg"])
+        with self.assertRaisesRegex(ValueError, "повтор заблокирован"):
+            app.queue_authorized_publication("carousel-1")
+
     def test_release_restores_missing_video_from_telegram(self):
         app = self.app(); app.init()
         workspace = self.root / "assets" / "ready-reels-restore"

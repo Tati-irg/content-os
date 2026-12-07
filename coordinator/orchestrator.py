@@ -24,10 +24,10 @@ import secrets
 
 try:
     from visual_production import produce_visuals
-    from github_release import queue_autopost
+    from github_release import queue_autopost, queue_autopost_bundle
 except ModuleNotFoundError:  # package import in tests
     from .visual_production import produce_visuals
-    from .github_release import queue_autopost
+    from .github_release import queue_autopost, queue_autopost_bundle
 
 STAGES = ("research", "gate_research", "plan06", "gate1", "text07", "factcheck08", "text07_final",
           "gate_text", "visual09", "audit", "package", "gate2", "release")
@@ -989,6 +989,75 @@ class Orchestrator:
         )
         self.event(asset, revision, "publication.queued", {
             "slot_id": slot_id, "commit": result.get("commit"), "label": "[PUBLISH]",
+        })
+        return {"status": "queued_for_publication", "asset_id": asset,
+                "slot_id": slot_id, "commit": result.get("commit")}
+
+    def queue_authorized_publication(self, asset):
+        """Queue an authorized post, carousel or Reels package exactly once."""
+        row = self.db.execute("SELECT * FROM assets WHERE id=?", (asset,)).fetchone()
+        if not row or row["state"] != "release_authorized":
+            raise ValueError("Материал ещё не разрешён к выпуску")
+        revision = int(row["revision"])
+        if self.db.execute(
+            "SELECT 1 FROM publications WHERE asset_id=? AND revision=?", (asset, revision)
+        ).fetchone():
+            raise ValueError("Этот материал уже передан в публикацию; повтор заблокирован")
+        payload = json.loads(row["input_json"] or "{}")
+        if payload.get("content_kind") == "ready_reels":
+            return self.queue_ready_reels_publication(asset)
+        gate2 = self.db.execute(
+            """SELECT id FROM decisions WHERE asset_id=? AND revision=? AND gate='gate2'
+               AND decision='approved' ORDER BY id DESC LIMIT 1""", (asset, revision)
+        ).fetchone()
+        release = self.db.execute(
+            """SELECT id FROM decisions WHERE asset_id=? AND revision=? AND gate='release'
+               AND decision='approved' ORDER BY id DESC LIMIT 1""", (asset, revision)
+        ).fetchone()
+        if not gate2 or not release:
+            raise ValueError("Нет утверждения финального пакета и отдельного разрешения на выпуск")
+        media_root = Path(row["workspace"]) / f"v{revision}" / "visual_files"
+        supported = {".png", ".jpg", ".jpeg", ".mp4", ".mov", ".m4v", ".webm"}
+        media = sorted(
+            (path for path in media_root.rglob("*")
+             if path.is_file() and path.suffix.lower() in supported
+             and "story" not in path.name.lower()),
+            key=lambda path: path.as_posix(),
+        ) if media_root.is_dir() else []
+        if not media:
+            raise ValueError("В утверждённом пакете нет файлов поста или карусели")
+        caption = str(payload.get("publication_caption") or payload.get("caption") or "").strip()
+        if not caption:
+            for stage in ("package", "text07_final", "text07"):
+                artifact = self.db.execute(
+                    """SELECT path FROM artifacts WHERE asset_id=? AND revision=? AND stage=?
+                       AND status='current' ORDER BY id DESC LIMIT 1""",
+                    (asset, revision, stage),
+                ).fetchone()
+                if artifact and Path(artifact["path"]).is_file():
+                    caption = Path(artifact["path"]).read_text(encoding="utf-8", errors="replace").strip()
+                    if caption:
+                        break
+        if not caption:
+            raise ValueError("В утверждённом пакете нет текста публикации")
+        networks = payload.get("publication_networks") or ["ig", "tg", "fb"]
+        if not isinstance(networks, list):
+            raise ValueError("Список площадок публикации повреждён")
+        slot_id = f"{asset}-v{revision}"
+        result = queue_autopost_bundle(
+            slot_id, media, caption, str(gate2["id"]), networks=networks
+        )
+        stamp = now()
+        self.db.execute(
+            """INSERT INTO publications
+               (asset_id,revision,slot_id,status,commit_sha,result_json,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?,?)""",
+            (asset, revision, slot_id, "queued", result.get("commit"),
+             json.dumps(result, ensure_ascii=False), stamp, stamp),
+        )
+        self.event(asset, revision, "publication.queued", {
+            "slot_id": slot_id, "commit": result.get("commit"), "label": "[PUBLISH]",
+            "networks": networks, "media_count": len(media),
         })
         return {"status": "queued_for_publication", "asset_id": asset,
                 "slot_id": slot_id, "commit": result.get("commit")}

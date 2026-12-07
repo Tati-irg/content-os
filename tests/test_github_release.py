@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from coordinator.github_release import queue_autopost
+from coordinator.github_release import queue_autopost, queue_autopost_bundle
 
 
 class GithubRelease(unittest.TestCase):
@@ -42,10 +42,30 @@ class GithubRelease(unittest.TestCase):
             self.assertEqual(set(result["manifest"]["networks"]), {"ig", "tg", "fb"})
             tree_body = call.call_args_list[5].args[3]
             paths = {item["path"] for item in tree_body["tree"]}
-            self.assertEqual(paths, {"queue/slot-1/video.mp4", "queue/slot-1/cover.jpg",
+            self.assertEqual(paths, {"queue/slot-1/reel.mp4", "queue/slot-1/cover.jpg",
                                      "queue/slot-1/manifest.json"})
             self.assertIn("/actions/workflows/autopost.yml/dispatches",
                           call.call_args_list[-1].args[1])
+
+    def test_carousel_bundle_preserves_order_and_has_no_reels_cover(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            first = root / "01.jpg"; first.write_bytes(b"one")
+            second = root / "02.jpg"; second.write_bytes(b"two")
+            replies = [
+                {"object": {"sha": "parent"}}, {"tree": {"sha": "base"}},
+                {"sha": "one"}, {"sha": "two"}, {"sha": "manifest"},
+                {"sha": "tree"}, {"sha": "commit"}, {}, {},
+            ]
+            with patch("coordinator.github_release._call", side_effect=replies):
+                result = queue_autopost_bundle(
+                    "carousel", [first, second], "caption", "gate-2",
+                    networks=["ig", "tg"], token="secret", repository="owner/repo",
+                )
+            manifest = result["manifest"]
+            self.assertEqual(manifest["networks"]["ig"]["media"], ["01.jpg", "02.jpg"])
+            self.assertNotIn("cover", manifest["networks"]["ig"])
+            self.assertEqual(set(manifest["networks"]), {"ig", "tg"})
 
 
 if __name__ == "__main__":

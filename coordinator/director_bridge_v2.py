@@ -15,6 +15,7 @@ import secrets
 import sqlite3
 import threading
 import time
+import urllib.request
 from urllib.parse import parse_qs, urlencode, urlparse
 
 try:
@@ -329,7 +330,7 @@ def mcp_tools() -> list[dict]:
         {
             "name": "publish_authorized_item",
             "description": (
-                "Queue an already release-authorized ready Reels item in the existing autopublisher. "
+                "Queue an already release-authorized post, carousel or Reels in the existing autopublisher. "
                 "Requires the exact confirmation phrase «Утверждаю, публикуй»."
             ),
             "inputSchema": {
@@ -338,6 +339,18 @@ def mcp_tools() -> list[dict]:
                 "properties": {"item_id": {"type": "string"}, "confirmation": {"type": "string"}},
             },
             "annotations": {"readOnlyHint": False, "destructiveHint": True},
+        },
+        {
+            "name": "get_publication_status",
+            "description": (
+                "Read the durable queue record and the latest autopublisher receipt for one exact item. "
+                "Never claim publication succeeded unless this returns DONE with per-network OK receipts."
+            ),
+            "inputSchema": {
+                "type": "object", "additionalProperties": False,
+                "required": ["item_id"], "properties": {"item_id": {"type": "string"}},
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
         },
     ]
 
@@ -373,7 +386,8 @@ def mcp_dispatch(service: "DirectorServiceV2", token: str, request: dict) -> dic
             value = {"context": service.director_context(),
                      "items": service.list_items(token)}
         elif name in {"start_production_item", "revise_production_item",
-                      "record_gate_decision", "publish_authorized_item"}:
+                      "record_gate_decision", "publish_authorized_item",
+                      "get_publication_status"}:
             value = service.legacy_action(token, name, params.get("arguments") or {})
         else:
             raise ValueError("unknown MCP tool")
@@ -515,7 +529,9 @@ class DirectorServiceV2:
         """Apply a guarded command to the live legacy coordinator."""
         if not self.legacy_db_path:
             raise ValueError("live production coordinator is unavailable")
-        required = "release:write" if name in {"record_gate_decision", "publish_authorized_item"} else "items:write"
+        required = ("items:read" if name == "get_publication_status" else
+                    "release:write" if name in {"record_gate_decision", "publish_authorized_item"}
+                    else "items:write")
         self.core.authorize_director(token, required)
         try:
             from orchestrator import Orchestrator
@@ -546,7 +562,39 @@ class DirectorServiceV2:
             if name == "publish_authorized_item":
                 if str(arguments.get("confirmation") or "").strip() != "Утверждаю, публикуй":
                     raise ValueError("exact confirmation «Утверждаю, публикуй» is required")
-                return app.queue_ready_reels_publication(item_id)
+                return app.queue_authorized_publication(item_id)
+            if name == "get_publication_status":
+                row = app.db.execute(
+                    """SELECT slot_id,status,commit_sha,result_json,updated_at FROM publications
+                       WHERE asset_id=? ORDER BY revision DESC LIMIT 1""", (item_id,)
+                ).fetchone()
+                if not row:
+                    return {"item_id": item_id, "status": "not_queued", "published": False}
+                result = dict(row); result["item_id"] = item_id; result["published"] = False
+                repository = os.environ.get("CONTENT_OS_LOG_REPOSITORY", "Tati-irg/content-os")
+                for offset in range(0, 4):
+                    from datetime import datetime, timedelta, timezone
+                    day = (datetime.now(timezone.utc) - timedelta(days=offset)).date().isoformat()
+                    url = f"https://raw.githubusercontent.com/{repository}/main/logs/{day}.json"
+                    try:
+                        with urllib.request.urlopen(url, timeout=15) as response:
+                            log = json.load(response)
+                    except Exception:
+                        continue
+                    matches = [entry for run in log.get("runs", [])
+                               for entry in run.get("results", [])
+                               if entry.get("slot") == row["slot_id"]]
+                    if matches:
+                        receipt = matches[-1]
+                        result["receipt"] = receipt
+                        result["published"] = (receipt.get("status") == "DONE" and
+                                               bool(receipt.get("networks")) and
+                                               all(str(value).startswith("OK")
+                                                   for value in receipt["networks"].values()))
+                        result["status"] = "published" if result["published"] else "failed"
+                        break
+                result.pop("result_json", None)
+                return result
             raise ValueError("unsupported live director action")
         finally:
             app.db.close()
