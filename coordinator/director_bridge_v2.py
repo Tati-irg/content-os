@@ -264,7 +264,8 @@ def mcp_tools() -> list[dict]:
             "name": "list_editorial_inbox",
             "description": (
                 "Read new and triaged materials received by Content OS from Telegram. "
-                "Use this before analysing the owner's saved ideas, voice notes and files."
+                "Use this before analysing the owner's saved ideas, voice notes and files. "
+                "The response also carries Klava's persistent editorial operating context."
             ),
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
             "annotations": {"readOnlyHint": True, "destructiveHint": False},
@@ -272,7 +273,8 @@ def mcp_tools() -> list[dict]:
         {
             "name": "list_content_items",
             "description": (
-                "Read the explicit Content OS content items and their current workflow states."
+                "Read the explicit Content OS content items and their current workflow states. "
+                "The response also carries Klava's persistent editorial operating context."
             ),
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
             "annotations": {"readOnlyHint": True, "destructiveHint": False},
@@ -305,9 +307,11 @@ def mcp_dispatch(service: "DirectorServiceV2", token: str, request: dict) -> dic
         params = request.get("params") or {}
         name = str(params.get("name") or "")
         if name == "list_editorial_inbox":
-            value = {"items": service.list_inbox(token)}
+            value = {"context": service.director_context(),
+                     "items": service.list_inbox(token)}
         elif name == "list_content_items":
-            value = {"items": service.list_items(token)}
+            value = {"context": service.director_context(),
+                     "items": service.list_items(token)}
         else:
             raise ValueError("unknown MCP tool")
         result = {
@@ -412,6 +416,21 @@ class DirectorServiceV2:
     def _locked(self, fn, *args, **kwargs):
         with self.lock:
             return fn(*args, **kwargs)
+
+    def director_context(self) -> str:
+        """Return the compact, versioned editorial brain for stateless clients."""
+        configured = os.environ.get("CONTENT_OS_DIRECTOR_CONTEXT_PATH", "").strip()
+        path = (Path(configured) if configured else
+                Path(__file__).resolve().parent.parent / "docs" / "content-os" /
+                "KLAVA_RUNTIME.md")
+        try:
+            return path.read_text(encoding="utf-8")
+        except OSError:
+            return (
+                "Клава — редакционный директор Татьяны. Отвечай кратко: сначала "
+                "вывод, затем одно решение. Ничего не публикуй и не меняй без "
+                "отдельного разрешения Татьяны. Не объявляй успех без проверки."
+            )
 
     def oauth_access_token(self, bootstrap_token: str) -> str:
         """Exchange an operator-held reader token for a separate revocable token."""
@@ -519,9 +538,66 @@ class DirectorServiceV2:
 
     def _list_items(self, token: str) -> list[dict]:
         self.core.authorize_director(token, "items:read")
-        return [dict(row) for row in self.core.db.execute(
+        result = [dict(row) for row in self.core.db.execute(
             "SELECT * FROM content_items ORDER BY slot_date,position"
         )]
+        if result or not self.legacy_db_path or not self.legacy_db_path.is_file():
+            return result
+        db = sqlite3.connect(self.legacy_db_path)
+        db.row_factory = sqlite3.Row
+        try:
+            assets = db.execute(
+                """SELECT id,cycle_id,revision,state,input_json,workspace,
+                          created_at,updated_at
+                   FROM assets ORDER BY updated_at DESC LIMIT 10"""
+            ).fetchall()
+            remaining_content = 12000
+            for row in assets:
+                item = dict(row)
+                item["source_schema"] = "legacy_live_coordinator"
+                item["input"] = json.loads(item.pop("input_json") or "{}")
+                item.pop("workspace", None)
+                item["decisions"] = [dict(value) for value in db.execute(
+                    """SELECT gate,decision,actor,note,created_at FROM decisions
+                       WHERE asset_id=? AND revision=? ORDER BY id""",
+                    (row["id"], row["revision"]),
+                ).fetchall()]
+                publication = db.execute(
+                    """SELECT slot_id,status,commit_sha,result_json,updated_at
+                       FROM publications WHERE asset_id=? AND revision=?""",
+                    (row["id"], row["revision"]),
+                ).fetchone()
+                if publication:
+                    item["publication"] = dict(publication)
+                item["artifacts"] = []
+                if remaining_content > 0:
+                    artifacts = db.execute(
+                        """SELECT stage,path,status,created_at FROM artifacts
+                           WHERE asset_id=? AND revision=? AND status='current'
+                           ORDER BY id""",
+                        (row["id"], row["revision"]),
+                    ).fetchall()
+                    legacy_root = self.legacy_db_path.parent.resolve()
+                    for artifact in artifacts:
+                        value = dict(artifact)
+                        path = Path(value.pop("path")).resolve()
+                        if legacy_root not in path.parents or not path.is_file():
+                            continue
+                        try:
+                            excerpt = path.read_text(
+                                encoding="utf-8", errors="replace"
+                            )[:min(4000, remaining_content)]
+                        except OSError:
+                            continue
+                        remaining_content -= len(excerpt)
+                        value["content_excerpt"] = excerpt
+                        item["artifacts"].append(value)
+                        if remaining_content <= 0:
+                            break
+                result.append(item)
+            return result
+        finally:
+            db.close()
 
     def granted_media(self, grant: str) -> tuple[Path, str]:
         return self._locked(self._granted_media, grant)

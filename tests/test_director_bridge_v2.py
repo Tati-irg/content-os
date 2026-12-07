@@ -31,6 +31,11 @@ class DirectorBridgeV2Test(unittest.TestCase):
         self.assertNotIn("attachment_path", item)
         self.assertEqual(self.service.attachment(self.token, "tg_1").read_bytes(), b"pdf")
 
+    def test_director_context_is_portable_and_contains_safety_boundary(self):
+        context = self.service.director_context()
+        self.assertIn("Клава", context)
+        self.assertIn("Ничего не публиковать", context)
+
     def test_reads_live_legacy_inbox_during_reversible_migration(self):
         legacy = self.root / "orchestrator.sqlite3"
         db = sqlite3.connect(legacy)
@@ -49,6 +54,38 @@ class DirectorBridgeV2Test(unittest.TestCase):
         legacy_item = next(item for item in items if item["id"] == "legacy-42")
         self.assertEqual(legacy_item["text"], "from telegram")
         self.assertEqual(legacy_item["status"], "new")
+
+    def test_reads_live_legacy_items_when_v2_has_no_items(self):
+        empty_core = CoreV2(self.root / "empty.sqlite3"); empty_core.init()
+        token = empty_core.issue_director_token("reader", ["items:read"])
+        legacy = self.root / "legacy-items.sqlite3"
+        db = sqlite3.connect(legacy)
+        db.executescript("""
+            CREATE TABLE assets(id TEXT PRIMARY KEY,cycle_id TEXT,revision INTEGER,
+                state TEXT,factcheck_required INTEGER,workspace TEXT,input_json TEXT,
+                created_at TEXT,updated_at TEXT);
+            CREATE TABLE decisions(id INTEGER PRIMARY KEY,asset_id TEXT,revision INTEGER,
+                gate TEXT,decision TEXT,actor TEXT,note TEXT,created_at TEXT);
+            CREATE TABLE publications(asset_id TEXT,revision INTEGER,slot_id TEXT,
+                status TEXT,commit_sha TEXT,result_json TEXT,created_at TEXT,
+                updated_at TEXT);
+            CREATE TABLE artifacts(id INTEGER PRIMARY KEY,asset_id TEXT,revision INTEGER,
+                stage TEXT,path TEXT,sha256 TEXT,status TEXT,created_at TEXT);
+        """)
+        db.execute("INSERT INTO assets VALUES(?,?,?,?,?,?,?,?,?)", (
+            "legacy-a", "cycle", 2, "waiting_gate2", 1, str(self.root),
+            '{"brief":"real text"}', "2026-12-01", "2026-12-03"))
+        db.execute("INSERT INTO decisions VALUES(?,?,?,?,?,?,?,?)", (
+            1, "legacy-a", 2, "gate1", "approved", "Tata", "ok", "2026-12-02"))
+        db.commit(); db.close()
+        try:
+            service = DirectorServiceV2(empty_core, self.root, legacy_db_path=legacy)
+            item = service.list_items(token)[0]
+            self.assertEqual(item["id"], "legacy-a")
+            self.assertEqual(item["state"], "waiting_gate2")
+            self.assertEqual(item["decisions"][0]["gate"], "gate1")
+        finally:
+            empty_core.close()
 
     def test_link_and_archive_are_explicit(self):
         linked = self.service.link(self.token, "tg_1", "a", "research_source")
