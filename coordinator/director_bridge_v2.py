@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from datetime import datetime, timedelta, timezone
 import base64
 import hashlib
 import html
@@ -283,6 +284,27 @@ def mcp_tools() -> list[dict]:
             "annotations": {"readOnlyHint": True, "destructiveHint": False},
         },
         {
+            "name": "get_inbox_attachment",
+            "description": (
+                "Get a short-lived protected download link for one exact Telegram inbox attachment, "
+                "including an image, voice note, video or document."
+            ),
+            "inputSchema": {
+                "type": "object", "additionalProperties": False,
+                "required": ["inbox_id"], "properties": {"inbox_id": {"type": "string"}},
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
+            "name": "get_content_os_capabilities",
+            "description": (
+                "Return the live Content OS access matrix. Use it before claiming that research, "
+                "production or publishing is unavailable."
+            ),
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        },
+        {
             "name": "start_production_item",
             "description": (
                 "Create one explicit production item and start the guarded Content OS workflow. "
@@ -385,6 +407,12 @@ def mcp_dispatch(service: "DirectorServiceV2", token: str, request: dict) -> dic
         elif name == "list_content_items":
             value = {"context": service.director_context(),
                      "items": service.list_items(token)}
+        elif name == "get_inbox_attachment":
+            value = service.attachment_link(
+                token, str((params.get("arguments") or {}).get("inbox_id") or "")
+            )
+        elif name == "get_content_os_capabilities":
+            value = service.capabilities(token)
         elif name in {"start_production_item", "revise_production_item",
                       "record_gate_decision", "publish_authorized_item",
                       "get_publication_status"}:
@@ -666,12 +694,65 @@ class DirectorServiceV2:
         self.core.authorize_director(token, "files:read")
         row = self.core.db.execute("SELECT attachment_path FROM inbox_items WHERE id=?",
                                    (inbox_id,)).fetchone()
-        if not row or not row["attachment_path"]:
+        path_value = row["attachment_path"] if row else None
+        allowed_root = self.storage
+        if not path_value and inbox_id.startswith("legacy-") and self.legacy_db_path:
+            try:
+                update_id = int(inbox_id.removeprefix("legacy-"))
+            except ValueError:
+                raise ValueError("inbox attachment not found") from None
+            db = sqlite3.connect(self.legacy_db_path)
+            try:
+                legacy = db.execute(
+                    "SELECT local_path FROM editorial_inbox WHERE update_id=?", (update_id,)
+                ).fetchone()
+            finally:
+                db.close()
+            path_value = legacy[0] if legacy else None
+            allowed_root = self.legacy_db_path.parent.resolve()
+        if not path_value:
             raise ValueError("inbox attachment not found")
-        path = Path(row["attachment_path"]).resolve()
-        if self.storage not in path.parents or not path.is_file():
+        path = Path(path_value).resolve()
+        if allowed_root not in path.parents or not path.is_file():
             raise ValueError("inbox attachment is unavailable")
         return path
+
+    def attachment_link(self, token: str, inbox_id: str) -> dict:
+        path = self.attachment(token, inbox_id)
+        content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        expires = datetime.now(timezone.utc) + timedelta(minutes=15)
+        grant = self.core.issue_media_grant(str(path), content_type, expires.isoformat())
+        return {
+            "inbox_id": inbox_id, "filename": path.name, "content_type": content_type,
+            "size": path.stat().st_size, "expires_at": expires.isoformat(),
+            "url": f"{public_url()}/v2/media/{grant}",
+        }
+
+    def capabilities(self, token: str) -> dict:
+        self.validate_reader(token)
+        return {
+            "telegram_intake": True,
+            "telegram_attachments": True,
+            "production_cards": {"read": True, "create": True, "revise": True},
+            "research_pipeline": {
+                "available": bool(os.environ.get("GEMINI_API_KEY", "").strip()),
+                "google_search_grounding": True,
+                "stages": ["research", "factcheck08"],
+            },
+            "publishing": {
+                "formats": ["post", "carousel", "reels"],
+                "networks": ["telegram", "instagram", "facebook", "max"],
+                "explicit_release_required": True,
+                "exact_phrase": "Утверждаю, публикуй",
+                "receipt_check": True,
+            },
+            "external_chatgpt_apps": {
+                "instagram_analytics": "Instagram by Windsor.ai (separate connected app)",
+                "google_drive": "Google Drive (separate connected app)",
+                "note": "These apps are available to the branch separately, not through this MCP server.",
+            },
+            "not_configured_as_dedicated_connectors": ["TGStat", "Wordstat"],
+        }
 
     def triage(self, token: str, inbox_id: str, action: str) -> dict:
         return self._locked(self._triage, token, inbox_id, action)
@@ -765,7 +846,10 @@ class DirectorServiceV2:
     def _granted_media(self, grant: str) -> tuple[Path, str]:
         row = self.core.resolve_media_grant(grant)
         path = Path(row["file_path"]).resolve()
-        if self.storage not in path.parents or not path.is_file():
+        roots = [self.storage]
+        if self.legacy_db_path:
+            roots.append(self.legacy_db_path.parent.resolve())
+        if not any(root in path.parents for root in roots) or not path.is_file():
             raise ValueError("granted media is unavailable")
         return path, row["content_type"]
 

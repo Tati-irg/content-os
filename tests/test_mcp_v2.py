@@ -42,7 +42,8 @@ class MCPV2Test(unittest.TestCase):
             {tool["name"] for tool in listed["result"]["tools"]},
             {"list_editorial_inbox", "list_content_items", "start_production_item",
              "revise_production_item", "record_gate_decision", "publish_authorized_item",
-             "get_publication_status"},
+             "get_publication_status", "get_inbox_attachment",
+             "get_content_os_capabilities"},
         )
         by_name = {tool["name"]: tool for tool in listed["result"]["tools"]}
         self.assertTrue(by_name["list_editorial_inbox"]["annotations"]["readOnlyHint"])

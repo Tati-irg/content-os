@@ -56,6 +56,34 @@ class DirectorBridgeV2Test(unittest.TestCase):
         self.assertEqual(legacy_item["text"], "from telegram")
         self.assertEqual(legacy_item["status"], "new")
 
+    def test_legacy_attachment_gets_short_lived_download_grant(self):
+        legacy = self.root / "orchestrator.sqlite3"
+        attachment = self.root / "intake" / "voice.ogg"
+        attachment.parent.mkdir(); attachment.write_bytes(b"voice")
+        db = sqlite3.connect(legacy)
+        db.execute("""CREATE TABLE editorial_inbox(
+            update_id INTEGER PRIMARY KEY, message_id INTEGER NOT NULL,
+            thread_id INTEGER, topic TEXT NOT NULL, kind TEXT NOT NULL,
+            text TEXT NOT NULL, local_path TEXT, status TEXT NOT NULL,
+            metadata_json TEXT NOT NULL, created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL)""")
+        db.execute("INSERT INTO editorial_inbox VALUES(?,?,?,?,?,?,?,?,?,?,?)", (
+            55, 5, 1, "research", "voice", "", str(attachment), "waiting_director",
+            "{}", "2026-12-08T00:00:00Z", "2026-12-08T00:00:00Z"))
+        db.commit(); db.close()
+        service = DirectorServiceV2(self.core, self.root / "v2", legacy_db_path=legacy)
+        link = service.attachment_link(self.token, "legacy-55")
+        self.assertEqual(link["content_type"], "audio/ogg")
+        grant = link["url"].rsplit("/", 1)[-1]
+        path, content_type = service.granted_media(grant)
+        self.assertEqual(path.read_bytes(), b"voice")
+        self.assertEqual(content_type, "audio/ogg")
+
+    def test_capabilities_report_guarded_full_route(self):
+        value = self.service.capabilities(self.token)
+        self.assertEqual(value["publishing"]["formats"], ["post", "carousel", "reels"])
+        self.assertTrue(value["publishing"]["explicit_release_required"])
+
     def test_reads_live_legacy_items_when_v2_has_no_items(self):
         empty_core = CoreV2(self.root / "empty.sqlite3"); empty_core.init()
         token = empty_core.issue_director_token("reader", ["items:read"])
