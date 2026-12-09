@@ -1,45 +1,47 @@
-name: Content OS Autopost
-on:
-  schedule:
-    - cron: "*/5 * * * *"
-  workflow_dispatch: {}  # ручной запуск из вкладки Actions
-
+name: Approved MAX carousel
+on: workflow_dispatch
 permissions:
-  contents: write
-
+  contents: read
 jobs:
   publish:
-    concurrency:
-      group: content-os-autopost
-      cancel-in-progress: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Забрать новые утверждённые пакеты
+      - name: Send approved carousel to MAX
         env:
-          CONTENT_MEDIA_REPOSITORY: "redkova13-ai/content-os"
-        run: python publisher_gh/sync_remote_queue.py
-      - name: Публикация из очереди
-        env:
-          CONTENT_MEDIA_REPOSITORY: "redkova13-ai/content-os"
-          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
-          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
-          MAX_BOT_TOKEN: ${{ secrets.MAX_BOT_TOKEN }}
-          MAX_CHAT_ID: ${{ secrets.MAX_CHAT_ID }}
-          VK_TOKEN: ${{ secrets.VK_TOKEN }}
-          VK_GROUP_ID: ${{ secrets.VK_GROUP_ID }}
-          META_PAGE_TOKEN: ${{ secrets.META_PAGE_TOKEN }}
-          IG_USER_ID: "17841402153358869"
-          FB_PAGE_ID: "131906467328515"
-        run: python publisher_gh/publish.py
-      - name: Сохранить журнал и очищенную очередь
+          MAX_TOKEN: ${{ secrets.MAX_BOT_TOKEN }}
+          MAX_CHAT: ${{ secrets.MAX_CHAT_ID }}
         run: |
-          git config user.name "content-os-bot"
-          git config user.email "bot@users.noreply.github.com"
-          git add -u queue
-          git add logs
-          git diff --cached --quiet || git commit -m "autopost log $(date -u +%F)"
-          git push
+          python - <<'PY'
+          import requests, json, os, time
+          from pathlib import Path
+          token, chat = os.environ["MAX_TOKEN"], os.environ["MAX_CHAT"]
+          if not token or not chat:
+              raise SystemExit("Missing MAX credentials")
+          api = "https://platform-api.max.ru"
+          headers = {"Authorization":token}
+          root = Path("logs/done/2026-12-09-korm-tg-fb")
+          manifest = json.loads((root / "manifest.json").read_text())
+          payload = manifest["networks"]["tg"]
+          files = [Path("media/2026-12-09-korm") / Path(p).name for p in payload["media"]]
+          assert [p.name for p in files] == [f"slide_{i:02}.jpg" for i in range(1,9)]
+          attachments = []
+          for path in files:
+              response = requests.post(api+"/uploads", params={"type":"image"}, headers=headers, timeout=30)
+              print("Upload registration",response.status_code,flush=True)
+              if not response.ok: raise SystemExit("Upload registration failed")
+              with path.open("rb") as image:
+                  upload = requests.post(response.json()["url"], files={"data":(path.name,image,"image/jpeg")},timeout=60)
+              if not upload.ok: raise SystemExit("Upload failed: "+str(upload.status_code))
+              attachments.append({"type":"image","payload":upload.json()})
+          for attempt in range(4):
+              sent = requests.post(api+"/messages",params={"chat_id":chat},headers=headers,json={"text":payload["text"],"attachments":attachments},timeout=45)
+              result=sent.json()
+              if sent.ok:
+                  message=result["message"]
+                  print("MAX receipt",message["body"]["mid"],"attachments",len(message["body"].get("attachments",[])),message.get("url",""))
+                  break
+              print("MAX error",sent.status_code,result.get("code"))
+              if result.get("code") != "attachment.not.ready" or attempt==3: raise SystemExit(1)
+              time.sleep(5)
+          PY
