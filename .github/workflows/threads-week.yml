@@ -1,0 +1,27 @@
+name: Scheduled Threads posts
+on:
+  schedule:
+    - cron: '45 5,9,11,13 * 12 *'
+    - cron: '0 6,10,12,14 * 12 *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/threads-week.yml']
+permissions:
+  contents: write
+concurrency:
+  group: threads-week
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'redkova13-ai/content-os' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Publish due approved slot
+        env:
+          THREADS_TOKEN: ${{ secrets.THREADS_ACCESS_TOKEN }}
+        run: python threads/publish_week.py
