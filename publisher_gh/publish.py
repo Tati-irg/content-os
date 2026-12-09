@@ -80,7 +80,8 @@ def http_post_form(url, fields, files=None, headers=None):
 RAW_BASE = None  # выставляется в main из env GITHUB_REPOSITORY
 
 def raw_url(relpath):
-    return f"https://raw.githubusercontent.com/{RAW_BASE}/main/{relpath}"
+    repository = env("GITHUB_REPOSITORY") if relpath.startswith("media/week-2026-12/") else RAW_BASE
+    return f"https://raw.githubusercontent.com/{repository or RAW_BASE}/main/{relpath}"
 
 def _warm_url(url, tries=12, pause=15):
     """Ждём, пока raw-кэш GitHub увидит свежий файл (иначе Meta получит 404)."""
