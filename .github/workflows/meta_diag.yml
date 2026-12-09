@@ -1,16 +1,34 @@
-name: Meta diag
+name: Read-only Threads diagnostic
 on:
   workflow_dispatch: {}
+permissions: {}
 jobs:
-  diag:
+  check:
     runs-on: ubuntu-latest
     steps:
-      - name: Почему IG 400
+      - name: Verify Threads account without publishing
         env:
-          TOK: ${{ secrets.META_PAGE_TOKEN }}
+          THREADS_ACCESS_TOKEN: ${{ secrets.THREADS_ACCESS_TOKEN }}
         run: |
-          echo "--- файл доступен?"
-          curl -s -o /dev/null -w "%{http_code} %{content_type} %{size_download}b\n" "https://raw.githubusercontent.com/Tati-irg/content-os/main/logs/done/test-ig-fb-001/1.jpg"
-          echo "--- создаём контейнер:"
-          curl -s -X POST "https://graph.facebook.com/v21.0/17841402153358869/media"             -d "image_url=https://raw.githubusercontent.com/Tati-irg/content-os/main/logs/done/test-ig-fb-001/1.jpg"             -d "caption=diag" -d "access_token=$TOK"
-          echo
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+          from urllib.error import HTTPError, URLError
+          from urllib.request import Request, urlopen
+          token = os.environ.get("THREADS_ACCESS_TOKEN", "").strip()
+          if not token:
+              sys.exit("THREADS_ACCESS_TOKEN is not available to this job")
+          request = Request("https://graph.threads.net/v1.0/me?fields=id,username",
+                            headers={"Authorization": "Bearer " + token})
+          try:
+              with urlopen(request, timeout=20) as response:
+                  profile = json.load(response)
+          except HTTPError as error:
+              sys.exit(f"Threads profile check was rejected: HTTP {error.code}")
+          except (URLError, ValueError):
+              sys.exit("Threads profile check could not be completed")
+          if str(profile.get("id")) != "28685339387816848" or profile.get("username") != "irg_psy":
+              sys.exit("The Threads account does not match @irg_psy")
+          print("Threads profile confirmed: @irg_psy")
+          PY
