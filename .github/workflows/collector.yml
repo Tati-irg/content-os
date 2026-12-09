@@ -1,6 +1,9 @@
 name: Content OS Inbox Collector
 on:
-  workflow_dispatch: {}  # архивный приёмник; постоянный координатор работает отдельно
+  schedule:
+    # приёмник материалов от Таты: опрос бота каждые 5 минут (GitHub может задерживать запуск)
+    - cron: "*/5 * * * *"
+  workflow_dispatch: {}  # ручной запуск из вкладки Actions
 
 permissions:
   contents: write
