@@ -291,14 +291,6 @@ class Orchestrator:
         (self.root / "telegram_topics.json").write_text(
             json.dumps(topics, ensure_ascii=False, indent=2), encoding="utf-8"
         )
-        try:
-            self.telegram_call("sendMessage", {
-                "chat_id": self.telegram_chat_id,
-                "message_thread_id": str(thread_id),
-                "text": intro or f"✅ Тема «{name}» готова.",
-            })
-        except ValueError:
-            pass
         return thread_id
 
     def telegram_topic(self, event):
@@ -1181,6 +1173,11 @@ class Orchestrator:
         return self.status(asset)
 
     def telegram_deliver(self, event_id, event):
+        if event.get("event") != "reels.recording_packet":
+            self.db.execute("""UPDATE telegram_deliveries SET status='superseded',updated_at=?
+                               WHERE event_id=? AND status IN ('failed','pending')""",
+                            (now(), event_id))
+            return
         thread, topic = self.telegram_topic(event)
         kind, asset = event.get("event"), str(event.get("asset_id") or "")
         if asset and event.get("revision") is not None:
@@ -1192,203 +1189,14 @@ class Orchestrator:
                     (now(), event_id),
                 )
                 return
-        hidden = {"system.initialized", "asset.submitted", "telegram.command",
-                  "job.retry", "stage.skipped", "gate.decided"}
-        if kind in hidden:
-            return
-        parts = []
-        if kind == "reels.recording_packet":
-            parts = [
-                "🎬 <b>Reels для записи</b>\nНеделя утверждена. Ниже отдельно собраны только тексты видео, которые нужно записать."
-            ]
-            for script in event.get("scripts") or []:
-                for offset in range(0, len(script), 3300):
-                    parts.append(html.escape(script[offset:offset + 3300]))
-        elif kind == "reels.video_analyzed":
-            analysis = str(event.get("analysis") or "")
-            parts = ["🎙 <b>Готовый Reels проверен по фактической речи</b>"]
-            for offset in range(0, len(analysis), 3300):
-                parts.append(html.escape(analysis[offset:offset + 3300]))
-        elif kind == "reading.card":
-            summary = str(event.get("summary") or "").strip()
-            parts = ["📚 <b>Источники и выводы проверки науки</b>"]
-            for offset in range(0, len(summary), 3300):
-                parts.append(html.escape(summary[offset:offset + 3300]))
-        elif kind == "urgent_reels.approved":
-            parts = [
-                "✅ <b>Сценарий Reels утверждён</b>\n"
-                "Материал завершён. План, визуалы и автопубликация не запускались."
-            ]
-        elif kind == "stage.completed":
-            stage = event.get("stage")
-            content = ""
-            artifact = Path(event.get("path", ""))
-            if artifact.is_file():
-                content = artifact.read_text(encoding="utf-8").strip()
-            if stage == "plan06" and event.get("direct_text"):
-                parts = []
-            elif stage == "plan06" and event.get("internal_repair"):
-                parts = ["✅ <b>Служебная передача исправлена</b>\nУтверждённые темы сохранены. План автоматически снова передан автору текстов. Тате ничего делать не нужно."]
-            elif stage == "research":
-                summary = ""
-                if "ВЫВОД ДЛЯ ТАТЫ" in content:
-                    summary = content.split("ВЫВОД ДЛЯ ТАТЫ", 1)[1]
-                    summary = summary.split("ТЕХНИЧЕСКИЙ ОТЧЁТ", 1)[0].strip()
-                if event.get("requires_plan_confirmation"):
-                    lead = "✅ <b>Находка исследована</b>"
-                    tail = "\n\nСледующим сообщением я спрошу, отправлять ли её в «План недели»."
-                else:
-                    lead = "✅ <b>Исследование готово</b>"
-                    tail = "\n\nРезультат автоматически передан в «План недели»."
-                parts = [lead + ("\n\n" + html.escape(summary[:3000]) if summary else "") + tail]
-            elif stage == "plan06":
-                human = content.split("ТЕХНИЧЕСКОЕ ПРИЛОЖЕНИЕ", 1)[0].strip()
-                if "ПЛАН ДЛЯ ТАТЫ" in human:
-                    human = human.split("ПЛАН ДЛЯ ТАТЫ", 1)[1].strip()
-                    blocks = re.split(r"(?=^ДЕНЬ:\s*)", human, flags=re.MULTILINE)
-                    intro = blocks[0].strip()
-                    parts = ["📋 <b>План недели — коротко</b>\n\n" + html.escape(intro)] if intro else []
-                    for block in blocks[1:]:
-                        block = block.strip()
-                        for offset in range(0, len(block), 3300):
-                            parts.append("📅 " + html.escape(block[offset:offset + 3300]))
-                else:
-                    match = re.search(r"### 15\. GATE 1 PACKAGE\s*(.*?)(?:\n---|\Z)", content, re.DOTALL)
-                    if match:
-                        summary = match.group(1).strip()
-                        parts = ["📋 <b>Предложение для решения</b>\n\n" + html.escape(summary)]
-                    else:
-                        parts = ["⚠️ <b>План собран в техническом формате</b>\nЯ не показываю тебе служебную таблицу. Верни план на правку словами: «Покажи по дням человеческим языком». Система пересоберёт его."]
-            elif stage == "text07":
-                if re.search(r"(?im)^\s*(?:STATUS:\s*)?BLOCKED\b|HANDOFF REJECTED", content):
-                    parts = ["🔄 <b>Внутренняя передача возвращена планировщику</b>\nАвтору не хватило служебных данных для всех дней. Это не текст для чтения и не просьба к Тате. Ничего делать не нужно."]
-                else:
-                    # The first draft is an internal input for science, not a Tata approval surface.
-                    parts = []
-            elif stage == "text07_final":
-                if event.get("conditional_approved"):
-                    return
-                if re.search(r"(?im)^\s*(?:STATUS:\s*)?BLOCKED\b|HANDOFF REJECTED", content):
-                    parts = ["🔄 <b>Финальная редакция возвращена внутрь системы</b>\nЭто не текст для чтения. Тате ничего делать не нужно."]
-                else:
-                    human = content.split("ТЕХНИЧЕСКОЕ ПРИЛОЖЕНИЕ", 1)[0]
-                    if "ФИНАЛЬНЫЙ ПАКЕТ ДЛЯ ТАТЫ" in human:
-                        human = human.split("ФИНАЛЬНЫЙ ПАКЕТ ДЛЯ ТАТЫ", 1)[1]
-                    elif "ФИНАЛЬНЫЙ МАТЕРИАЛ ДЛЯ ТАТЫ" in human:
-                        human = human.split("ФИНАЛЬНЫЙ МАТЕРИАЛ ДЛЯ ТАТЫ", 1)[1]
-                    day_match = re.search(r"(?im)^\s*(?:#{1,4}\s*)?ДЕНЬ\s*1\b", human)
-                    if day_match:
-                        human = human[day_match.start():]
-                    blocks = [x.strip() for x in re.split(
-                        r"(?=^\s*(?:#{1,4}\s*)?ДЕНЬ\s*\d+\b)", human, flags=re.MULTILINE | re.IGNORECASE
-                    ) if x.strip()]
-                    asset_row = self.db.execute(
-                        "SELECT input_json FROM assets WHERE id=?", (asset,)
-                    ).fetchone()
-                    urgent = bool(asset_row and json.loads(asset_row["input_json"]).get(
-                        "content_kind") == "urgent_reels")
-                    parts = [
-                        ("🎬 <b>Срочный сценарий Reels готов</b>\n"
-                         "Твоя мысль отредактирована и проверена наукой. "
-                         "Напиши здесь правки или «Утверждаю».")
-                        if urgent else
-                        "✅ <b>Финальные тексты после проверки науки</b>\nНиже — только готовая версия для твоего согласования."
-                    ]
-                    for block in blocks or [human.strip()]:
-                        for offset in range(0, len(block), 3300):
-                            parts.append(html.escape(block[offset:offset + 3300]))
-            elif stage == "factcheck08":
-                return
-            elif stage == "visual09":
-                media = [item for item in (
-                    sorted(artifact.parent.rglob("*.png")) + sorted(artifact.parent.rglob("*.jpg"))
-                ) if "_photos" not in item.parts]
-                parts = ["🎨 <b>Визуальные файлы готовы</b>\nНиже отправлены сами изображения. Проверь текст, лицо, кадрирование и порядок слайдов."]
-                for media_number, image_path in enumerate(media, start=10000):
-                    exists = self.db.execute(
-                        "SELECT status FROM telegram_deliveries WHERE event_id=? AND part=?",
-                        (event_id, media_number),
-                    ).fetchone()
-                    if exists and exists["status"] == "sent":
-                        continue
-                    stamp = now()
-                    self.db.execute("""INSERT OR IGNORE INTO telegram_deliveries
-                      (event_id,part,chat_id,thread_id,status,created_at,updated_at)
-                      VALUES(?,?,?,?,?,?,?)""",
-                      (event_id, media_number, self.telegram_chat_id, thread, "pending", stamp, stamp))
-                    try:
-                        reply = self.telegram_send_photo(image_path, thread, image_path.name)
-                        self.db.execute(
-                            """UPDATE telegram_deliveries SET status='sent',message_id=?,last_error=NULL,
-                               updated_at=? WHERE event_id=? AND part=?""",
-                            (reply.get("message_id"), now(), event_id, media_number),
-                        )
-                    except (OSError, ValueError, urllib.error.URLError) as exc:
-                        self.db.execute(
-                            """UPDATE telegram_deliveries SET status='failed',last_error=?,updated_at=?
-                               WHERE event_id=? AND part=?""",
-                            (str(exc), now(), event_id, media_number),
-                        )
-            else:
-                parts = ["✅ <b>Этап завершён</b>\nМатериал продолжил движение по конвейеру."]
-        elif kind == "gate.waiting":
-            gate = str(event.get("gate"))
-            instructions = {
-                "gate_research": ("Исследование и научная проверка находки завершены.", "«Исследования и находки»",
-                                  "Выбери один вариант:\n• «В план» — получить варианты дат и возможных перестановок;\n• «Текст сейчас» — подготовить готовый материал для самостоятельной публикации;\n• «Не берём» — сохранить только в находках."),
-                "gate1": ("План готов для твоего решения.", "«План недели»",
-                          "Если всё подходит, напиши там: «Утверждаю план». Если нет — напиши или надиктуй правки."),
-                "gate_text": ("Текст готов для твоего решения.", "«Тексты и одобрения»",
-                               "Если всё подходит, напиши там: «Утверждаю текст». Если нет — напиши или надиктуй правки."),
-                "gate2": ("Визуал готов для твоего решения.", "«Визуал и видео»",
-                           "Если всё подходит, напиши там: «Утверждаю визуал». Если нет — напиши или надиктуй, что передвинуть или изменить."),
-            }
-            if gate in instructions:
-                title, topic_name, action = instructions[gate]
-                parts = [f"⏸ <b>{title}</b>\nОткрой тему {topic_name} и посмотри результат.\n\n{action}\n\nСлужебные команды копировать не нужно."]
-            elif gate == "release":
-                parts = ["🚦 <b>Пакет готов к выпуску</b>\n"
-                         "Проверь финальный пакет в теме «Публикации». "
-                         "Если всё верно, напиши там точно: «Утверждаю, публикуй»."]
-            else:
-                parts = ["⏸ <b>Нужно решение Таты</b>\nПроверь результат в соответствующей рабочей теме."]
-        elif kind == "job.dead_letter":
-            error = html.escape(str(event.get("error", "Неизвестная ошибка"))[:700])
-            parts = [f"⚠️ <b>Работа остановлена</b>\nЭтап: {html.escape(str(event.get('stage', '')))}\nПричина: {error}"]
-        elif kind == "billing.waiting":
-            parts = [
-                "💳 <b>Работа поставлена на паузу: закончился баланс Gemini</b>\n"
-                "Все материалы сохранены. После пополнения система сама продолжит с остановленного этапа. "
-                "Повторно отправлять задание не нужно."
-            ]
-        elif kind == "visual.blocked":
-            reason = str(event.get("reason", ""))
-            if "TEXT ON FACE" in reason:
-                detail = "Автоматическая проверка обнаружила текст на лице. Неудачные файлы удалены и на утверждение не отправлены."
-            elif "KLAVA_CHATGPT_IMAGE_HANDOFF" in reason:
-                scene_brief = reason.split("Scene brief:", 1)[-1].strip()[:1800]
-                detail = (
-                    "ДЕЙСТВИЕ: открой чат с Клавой и напиши «создай картинки к кейсу».\n\n"
-                    "Текст кейса и покадровка готовы. Реальные картинки ещё не созданы; "
-                    "портрет Таты и текстовые слайды вместо них не используются.\n\n"
-                    f"Покадровое задание: {html.escape(scene_brief)}"
-                )
-            else:
-                detail = "Визуальная ветка не создала полный комплект качественных изображений. Незавершённые файлы удалены и на утверждение не отправлены."
-            parts = ["⚠️ <b>Визуал остановлен проверкой качества</b>\n" + detail]
-        elif kind == "visual.repairing":
-            return
-        elif kind == "publication.queued":
-            parts = ["🚀 <b>Reels передан в автопубликатор</b>\n"
-                     "Видео, обложка и подпись загружены одним пакетом. "
-                     "Повторная отправка этого же пакета заблокирована."]
-        elif kind == "workflow.returned_to_text":
-            return
-        elif kind == "stage.started":
-            return
-        else:
-            return
-        for number, part in enumerate(parts):
+        # Keep the original part numbers so old receipts still prevent duplicates.
+        self.db.execute("""UPDATE telegram_deliveries SET status='superseded',updated_at=?
+                           WHERE event_id=? AND part=0 AND status IN ('failed','pending')""",
+                        (now(), event_id))
+        parts = [html.escape(script[offset:offset + 3300])
+                 for script in event.get("scripts") or []
+                 for offset in range(0, len(script), 3300)]
+        for number, part in enumerate(parts, start=1):
             exists = self.db.execute("SELECT status FROM telegram_deliveries WHERE event_id=? AND part=?", (event_id, number)).fetchone()
             if exists and exists["status"] == "sent":
                 continue
@@ -1661,19 +1469,6 @@ class Orchestrator:
             self.db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('telegram_update_id',?)", (str(update_id),))
             self.event(response.get("id") if isinstance(response, dict) else None, response.get("revision") if isinstance(response, dict) else None,
                        "telegram.command", {"update_id": update_id, "status": status, "reason": reason, "user_id": user_id})
-            if response is not None or reply_text:
-                if reply_text:
-                    compact = reply_text
-                elif reason in {"new", "new_voice"}:
-                    compact = f"✅ Принято в работу. Номер материала: {response.get('id')}"
-                elif reason in {"approve", "reject", "redo", "voice_feedback"}:
-                    compact = "✅ Решение принято. Следующий шаг запущен автоматически."
-                else:
-                    compact = f"Статус материала {response.get('id')}: {response.get('state')}"
-                values = {"chat_id": self.telegram_chat_id, "text": compact}
-                if message.get("message_thread_id") is not None:
-                    values["message_thread_id"] = message["message_thread_id"]
-                self.telegram_call("sendMessage", values)
             handled.append({"update_id": update_id, "status": status, "reason": reason})
         return {"offset": offset, "updates": handled}
 
