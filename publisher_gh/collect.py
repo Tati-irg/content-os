@@ -2,13 +2,13 @@
 # -*- coding: utf-8 -*-
 """
 Content OS Collector — приёмник материалов от Таты через Telegram-бота.
-Запускается GitHub Actions каждые 15 минут (collector.yml).
+Запускается вручную через GitHub Actions (collector.yml).
 
 Тата шлёт боту @irg_psy_post_bot с телефона:
   - видео (для Reels)  -> inbox/<дата-время>_video.mp4
   - голосовые/аудио (кейсы) -> inbox/<дата-время>_audio.<ext>
   - текст (темы, ответы на блиц) -> inbox/<дата-время>_text.txt
-Бот отвечает ей подтверждением.
+Входящие материалы сохраняются без исходящих сообщений.
 
 Защита: принимаем сообщения только от владельца. Первый написавший
 запоминается в state/tg_owner.txt (проверено: это Тата), остальным — отказ.
@@ -39,10 +39,8 @@ def call(method, **params):
     return r["result"]
 
 def reply(chat_id, text):
-    try:
-        call("sendMessage", chat_id=chat_id, text=text)
-    except Exception as e:
-        print(f"reply failed: {e}", file=sys.stderr)
+    """Telegram is intake-only here; never send a private acknowledgement."""
+    return None
 
 def download(file_id):
     info = call("getFile", file_id=file_id)
