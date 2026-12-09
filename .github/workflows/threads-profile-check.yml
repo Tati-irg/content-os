@@ -1,0 +1,30 @@
+name: Verify Threads profile
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/threads-profile-check.yml']
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify irg_psy with a read-only request
+        env:
+          THREADS_TOKEN: ${{ secrets.THREADS_ACCESS_TOKEN }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import urllib.request
+          token = os.environ["THREADS_TOKEN"]
+          if not token:
+              raise SystemExit("THREADS_ACCESS_TOKEN is missing")
+          request = urllib.request.Request("https://graph.threads.net/v1.0/me?fields=id,username",
+                                           headers={"Authorization": "Bearer " + token})
+          with urllib.request.urlopen(request, timeout=20) as response:
+              profile = json.load(response)
+          if profile.get("username") != "irg_psy" or str(profile.get("id")) != "28685339387816848":
+              raise SystemExit("Unexpected Threads profile")
+          print("Verified @irg_psy")
+          PY
