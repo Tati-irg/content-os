@@ -177,6 +177,92 @@
           "status": "NOT DUE (ждёт 2026-12-15T15:00:00+03:00)"
         }
       ]
+    },
+    {
+      "run_at": "2026-12-10T12:52:26.155453+00:00",
+      "results": [
+        {
+          "slot": "2026-12-10-approved-ig",
+          "networks": {
+            "ig": "OK media_id=18151925752576444"
+          },
+          "status": "DONE"
+        },
+        {
+          "slot": "2026-12-10-approved-max",
+          "networks": {
+            "max": "OK mid=mid.ffffbf717fe2958f01a2600396b22992"
+          },
+          "status": "DONE"
+        },
+        {
+          "slot": "2026-12-10-approved-tg",
+          "networks": {
+            "tg": "OK message_id=922"
+          },
+          "status": "DONE"
+        },
+        {
+          "slot": "2026-12-11-approved-fb",
+          "networks": {},
+          "status": "NOT DUE (ждёт 2026-12-11T15:00:00+03:00)"
+        },
+        {
+          "slot": "2026-12-11-approved-ig",
+          "networks": {},
+          "status": "NOT DUE (ждёт 2026-12-11T15:00:00+03:00)"
+        },
+        {
+          "slot": "2026-12-11-approved-max",
+          "networks": {},
+          "status": "NOT DUE (ждёт 2026-12-11T15:00:00+03:00)"
+        },
+        {
+          "slot": "2026-12-11-approved-tg",
+          "networks": {},
+          "status": "NOT DUE (ждёт 2026-12-11T15:00:00+03:00)"
+        },
+        {
+          "slot": "2026-12-13-approved-fb",
+          "networks": {},
+          "status": "NOT DUE (ждёт 2026-12-13T15:00:00+03:00)"
+        },
+        {
+          "slot": "2026-12-13-approved-ig",
+          "networks": {},
+          "status": "NOT DUE (ждёт 2026-12-13T15:00:00+03:00)"
+        },
+        {
+          "slot": "2026-12-13-approved-max",
+          "networks": {},
+          "status": "NOT DUE (ждёт 2026-12-13T15:00:00+03:00)"
+        },
+        {
+          "slot": "2026-12-13-approved-tg",
+          "networks": {},
+          "status": "NOT DUE (ждёт 2026-12-13T15:00:00+03:00)"
+        },
+        {
+          "slot": "2026-12-15-approved-fb",
+          "networks": {},
+          "status": "NOT DUE (ждёт 2026-12-15T15:00:00+03:00)"
+        },
+        {
+          "slot": "2026-12-15-approved-ig",
+          "networks": {},
+          "status": "NOT DUE (ждёт 2026-12-15T15:00:00+03:00)"
+        },
+        {
+          "slot": "2026-12-15-approved-max",
+          "networks": {},
+          "status": "NOT DUE (ждёт 2026-12-15T15:00:00+03:00)"
+        },
+        {
+          "slot": "2026-12-15-approved-tg",
+          "networks": {},
+          "status": "NOT DUE (ждёт 2026-12-15T15:00:00+03:00)"
+        }
+      ]
     }
   ]
 }
