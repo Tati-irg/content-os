@@ -84,6 +84,99 @@
           "status": "NOT DUE (ждёт 2026-12-15T15:00:00+03:00)"
         }
       ]
+    },
+    {
+      "run_at": "2026-12-10T12:41:08.062400+00:00",
+      "results": [
+        {
+          "slot": "2026-12-10-approved-fb",
+          "networks": {
+            "fb": "OK post_id=131906467328515_1790143983120905"
+          },
+          "status": "DONE"
+        },
+        {
+          "slot": "2026-12-10-approved-ig",
+          "networks": {
+            "ig": "ERROR: файл не появился в raw-кэше: queue/2026-12-10-approved-ig/cover.jpg"
+          },
+          "status": "ERROR: публикация не завершена; пакет оставлен для повтора"
+        },
+        {
+          "slot": "2026-12-10-approved-max",
+          "networks": {
+            "max": "ERROR: HTTP Error 400: Bad Request"
+          },
+          "status": "ERROR: публикация не завершена; пакет оставлен для повтора"
+        },
+        {
+          "slot": "2026-12-10-approved-tg",
+          "networks": {
+            "tg": "ERROR: HTTP Error 400: Bad Request"
+          },
+          "status": "ERROR: публикация не завершена; пакет оставлен для повтора"
+        },
+        {
+          "slot": "2026-12-11-approved-fb",
+          "networks": {},
+          "status": "NOT DUE (ждёт 2026-12-11T15:00:00+03:00)"
+        },
+        {
+          "slot": "2026-12-11-approved-ig",
+          "networks": {},
+          "status": "NOT DUE (ждёт 2026-12-11T15:00:00+03:00)"
+        },
+        {
+          "slot": "2026-12-11-approved-max",
+          "networks": {},
+          "status": "NOT DUE (ждёт 2026-12-11T15:00:00+03:00)"
+        },
+        {
+          "slot": "2026-12-11-approved-tg",
+          "networks": {},
+          "status": "NOT DUE (ждёт 2026-12-11T15:00:00+03:00)"
+        },
+        {
+          "slot": "2026-12-13-approved-fb",
+          "networks": {},
+          "status": "NOT DUE (ждёт 2026-12-13T15:00:00+03:00)"
+        },
+        {
+          "slot": "2026-12-13-approved-ig",
+          "networks": {},
+          "status": "NOT DUE (ждёт 2026-12-13T15:00:00+03:00)"
+        },
+        {
+          "slot": "2026-12-13-approved-max",
+          "networks": {},
+          "status": "NOT DUE (ждёт 2026-12-13T15:00:00+03:00)"
+        },
+        {
+          "slot": "2026-12-13-approved-tg",
+          "networks": {},
+          "status": "NOT DUE (ждёт 2026-12-13T15:00:00+03:00)"
+        },
+        {
+          "slot": "2026-12-15-approved-fb",
+          "networks": {},
+          "status": "NOT DUE (ждёт 2026-12-15T15:00:00+03:00)"
+        },
+        {
+          "slot": "2026-12-15-approved-ig",
+          "networks": {},
+          "status": "NOT DUE (ждёт 2026-12-15T15:00:00+03:00)"
+        },
+        {
+          "slot": "2026-12-15-approved-max",
+          "networks": {},
+          "status": "NOT DUE (ждёт 2026-12-15T15:00:00+03:00)"
+        },
+        {
+          "slot": "2026-12-15-approved-tg",
+          "networks": {},
+          "status": "NOT DUE (ждёт 2026-12-15T15:00:00+03:00)"
+        }
+      ]
     }
   ]
 }
