@@ -9,7 +9,7 @@ v2: видео (Reels в IG, видеопост в FB, sendVideo в TG, video-at
     после УСПЕШНОЙ публикации видео-исходники стираются из репозитория (D-49),
     чтобы не копился мусор. Картинки и манифест остаются в logs/done/.
 """
-import json, os, sys, time, urllib.request, urllib.parse, mimetypes, uuid, subprocess
+import json, os, sys, time, urllib.request, urllib.parse, mimetypes, uuid
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -23,38 +23,12 @@ VIDEO_EXT = {".mp4", ".mov", ".m4v", ".webm", ".3gp"}
 def is_video(p):
     return Path(str(p)).suffix.lower() in VIDEO_EXT
 
-def video_meta(path):
-    """Return Telegram's displayed dimensions, honoring phone rotation metadata."""
-    try:
-        result = subprocess.run([
-            "ffprobe", "-v", "error", "-select_streams", "v:0",
-            "-show_entries", "stream=width,height:stream_tags=rotate:stream_side_data=rotation:format=duration",
-            "-of", "json", str(path),
-        ], capture_output=True, text=True, check=True, timeout=30)
-        payload = json.loads(result.stdout)
-        stream = (payload.get("streams") or [{}])[0]
-        width, height = int(stream["width"]), int(stream["height"])
-        rotation = int(float((stream.get("tags") or {}).get("rotate") or 0))
-        for item in stream.get("side_data_list") or []:
-            if item.get("rotation") is not None:
-                rotation = int(float(item["rotation"]))
-        if abs(rotation) % 180 == 90:
-            width, height = height, width
-        duration = int(round(float((payload.get("format") or {}).get("duration") or 0)))
-        return {"width": str(width), "height": str(height),
-                **({"duration": str(duration)} if duration > 0 else {})}
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError, json.JSONDecodeError):
-        return {}
-
 def env(n): return (os.environ.get(n) or "").strip()
 
 def rel(p):
     """Из локального пути достаём путь относительно корня репо (queue/...)."""
-    try:
-        return Path(p).resolve().relative_to(ROOT.resolve()).as_posix()
-    except (OSError, ValueError):
-        s = str(p); i = s.find("queue/")
-        return s[i:] if i >= 0 else s
+    s = str(p); i = s.find("queue/")
+    return s[i:] if i >= 0 else s
 
 def http_json(url, data=None, headers=None, method=None, raw=False):
     req = urllib.request.Request(url, data=data, method=method)
@@ -80,8 +54,7 @@ def http_post_form(url, fields, files=None, headers=None):
 RAW_BASE = None  # выставляется в main из env GITHUB_REPOSITORY
 
 def raw_url(relpath):
-    repository = env("GITHUB_REPOSITORY") if relpath.startswith("media/week-2026-12/") else RAW_BASE
-    return f"https://raw.githubusercontent.com/{repository or RAW_BASE}/main/{relpath}"
+    return f"https://raw.githubusercontent.com/{RAW_BASE}/main/{relpath}"
 
 def _warm_url(url, tries=12, pause=15):
     """Ждём, пока raw-кэш GitHub увидит свежий файл (иначе Meta получит 404)."""
@@ -101,23 +74,30 @@ def pub_tg(text, media):
     tok, chat = env("TG_BOT_TOKEN"), env("TG_CHAT_ID")
     if not tok or not chat: return "SKIP: нет ключей"
     api = f"https://api.telegram.org/bot{tok}"
+    CAP = 1024  # лимит подписи у фото/альбома; длинный текст шлём отдельным сообщением
+    def send_text(t):
+        return http_json(api + "/sendMessage", data=json.dumps({"chat_id": chat, "text": t}).encode(),
+                         headers={"Content-Type": "application/json"}, method="POST")
+    long_text = len(text) > CAP
+    caption = "" if long_text else text
     if not media:
-        r = http_json(api + "/sendMessage", data=json.dumps({"chat_id": chat, "text": text}).encode(),
-                      headers={"Content-Type": "application/json"}, method="POST")
+        r = send_text(text)
     elif len(media) == 1 and is_video(media[0]):  # боты TG: видео до 50 МБ
-        fields = {"chat_id": chat, "caption": text, "supports_streaming": "true"}
-        fields.update(video_meta(media[0]))
-        r = http_post_form(api + "/sendVideo", fields, {"video": media[0]})
+        r = http_post_form(api + "/sendVideo", {"chat_id": chat, "caption": caption}, {"video": media[0]})
     elif len(media) == 1:
-        r = http_post_form(api + "/sendPhoto", {"chat_id": chat, "caption": text}, {"photo": media[0]})
+        r = http_post_form(api + "/sendPhoto", {"chat_id": chat, "caption": caption}, {"photo": media[0]})
     else:
         group = []
         for i, p in enumerate(media):
-            group.append({"type": "photo", "media": f"attach://p{i}", **({"caption": text} if i == 0 else {})})
+            group.append({"type": "photo", "media": f"attach://p{i}", **({"caption": caption} if i == 0 and caption else {})})
         files = {f"p{i}": p for i, p in enumerate(media)}
         r = http_post_form(api + "/sendMediaGroup", {"chat_id": chat, "media": json.dumps(group)}, files)
     if not r.get("ok"): raise RuntimeError(f"TG: {r}")
-    return f"OK message_id={r['result'].get('message_id') if isinstance(r['result'], dict) else 'album'}"
+    mid = r['result'].get('message_id') if isinstance(r['result'], dict) else 'album'
+    if long_text and media:
+        r2 = send_text(text)
+        if not r2.get("ok"): raise RuntimeError(f"TG text: {r2}")
+    return f"OK message_id={mid}"
 
 def pub_max(text, media):
     tok, chat = env("MAX_BOT_TOKEN"), env("MAX_CHAT_ID")
@@ -148,7 +128,7 @@ def pub_vk(text, media):
     r = call("wall.post", owner_id=f"-{gid}", from_group=1, message=text, attachments=",".join(attachments))
     return f"OK post_id={r.get('post_id')}"
 
-def pub_ig(text, media, cover=None):
+def pub_ig(text, media):
     tok, ig = env("META_PAGE_TOKEN"), env("IG_USER_ID")
     if not tok or not ig: return "SKIP: нет ключей"
     media = [rel(p) for p in media]
@@ -174,14 +154,8 @@ def pub_ig(text, media, cover=None):
         raise RuntimeError("IG container timeout")
     if len(media) == 1 and is_video(media[0]):
         # Reels: вертикальное видео; обработка дольше, чем у картинки
-        params = {"media_type": "REELS", "video_url": raw_url(media[0]),
-                  "caption": text, "share_to_feed": "true"}
-        if cover:
-            cover_path = rel(cover)
-            if not _warm_url(raw_url(cover_path)):
-                raise RuntimeError(f"обложка не появилась в raw-кэше: {cover_path}")
-            params["cover_url"] = raw_url(cover_path)
-        cont = post(f"/{ig}/media", **params)
+        cont = post(f"/{ig}/media", media_type="REELS", video_url=raw_url(media[0]),
+                    caption=text, share_to_feed="true")
         wait(cont["id"], tries=48)  # до 4 минут на перекодирование
     elif len(media) > 1:
         kids = []
@@ -234,7 +208,7 @@ NETWORKS = {"tg": pub_tg, "max": pub_max, "vk": pub_vk, "ig": pub_ig, "fb": pub_
 
 def main():
     global RAW_BASE
-    RAW_BASE = env("CONTENT_MEDIA_REPOSITORY") or env("GITHUB_REPOSITORY") or "Tati-irg/content-os"
+    RAW_BASE = env("GITHUB_REPOSITORY") or "Tati-irg/content-os"
     now = datetime.now(timezone.utc)
     log = {"run_at": now.isoformat(), "results": []}
     manifests = sorted(QUEUE.glob("*/manifest.json"))
@@ -255,25 +229,13 @@ def main():
                     entry["networks"][net] = "SKIP: неизвестная сеть"; continue
                 media = [str(mp.parent / p) for p in payload.get("media", [])]
                 try:
-                    cover = str(mp.parent / payload["cover"]) if payload.get("cover") else None
-                    entry["networks"][net] = (
-                        fn(payload.get("text", ""), media, cover)
-                        if net == "ig" else fn(payload.get("text", ""), media)
-                    )
+                    entry["networks"][net] = fn(payload.get("text", ""), media)
                 except Exception as e:
                     entry["networks"][net] = f"ERROR: {e}"
             entry["status"] = "DONE"
             # D-49: если всё вышло без ошибок — видео-исходники СТИРАЕМ (не храним мусор),
             # манифест и картинки уезжают в logs/done/ как обычно.
-            # SKIP is not a successful delivery. Keep the package for a later
-            # retry when a channel is temporarily unavailable or unconfigured.
-            no_err = bool(entry["networks"]) and all(
-                str(v).startswith("OK") for v in entry["networks"].values()
-            )
-            if not no_err:
-                entry["status"] = "ERROR: публикация не завершена; пакет оставлен для повтора"
-                log["results"].append(entry)
-                continue
+            no_err = all(not str(v).startswith("ERROR") for v in entry["networks"].values())
             done = LOGS / "done" / mp.parent.name
             done.mkdir(parents=True, exist_ok=True)
             for f in mp.parent.iterdir():
