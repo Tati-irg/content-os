@@ -182,6 +182,58 @@
           "status": "NOT DUE (ждёт 2026-12-15T15:00:00+03:00)"
         }
       ]
+    },
+    {
+      "run_at": "2026-12-11T12:24:50.378509+00:00",
+      "results": [
+        {
+          "slot": "2026-12-11-approved-max",
+          "networks": {
+            "max": "OK mid=mid.ffffbf717fe2958f01a2651037f40539"
+          },
+          "status": "DONE"
+        },
+        {
+          "slot": "2026-12-13-approved-fb",
+          "networks": {},
+          "status": "NOT DUE (ждёт 2026-12-13T15:00:00+03:00)"
+        },
+        {
+          "slot": "2026-12-13-approved-ig",
+          "networks": {},
+          "status": "NOT DUE (ждёт 2026-12-13T15:00:00+03:00)"
+        },
+        {
+          "slot": "2026-12-13-approved-max",
+          "networks": {},
+          "status": "NOT DUE (ждёт 2026-12-13T15:00:00+03:00)"
+        },
+        {
+          "slot": "2026-12-13-approved-tg",
+          "networks": {},
+          "status": "NOT DUE (ждёт 2026-12-13T15:00:00+03:00)"
+        },
+        {
+          "slot": "2026-12-15-approved-fb",
+          "networks": {},
+          "status": "NOT DUE (ждёт 2026-12-15T15:00:00+03:00)"
+        },
+        {
+          "slot": "2026-12-15-approved-ig",
+          "networks": {},
+          "status": "NOT DUE (ждёт 2026-12-15T15:00:00+03:00)"
+        },
+        {
+          "slot": "2026-12-15-approved-max",
+          "networks": {},
+          "status": "NOT DUE (ждёт 2026-12-15T15:00:00+03:00)"
+        },
+        {
+          "slot": "2026-12-15-approved-tg",
+          "networks": {},
+          "status": "NOT DUE (ждёт 2026-12-15T15:00:00+03:00)"
+        }
+      ]
     }
   ]
 }
