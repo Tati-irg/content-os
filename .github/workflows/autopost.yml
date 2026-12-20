@@ -21,6 +21,7 @@ jobs:
       - name: Забрать новые утверждённые пакеты
         env:
           CONTENT_MEDIA_REPOSITORY: "redkova13-ai/content-os"
+        continue-on-error: true  # чужой репо синкается без токена и иногда упирается в rate limit — не должен ломать публикацию нашей очереди
         run: python publisher_gh/sync_remote_queue.py
       - name: Публикация из очереди
         env:
