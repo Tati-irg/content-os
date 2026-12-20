@@ -7,6 +7,18 @@
     {
       "run_at": "2026-12-20T08:25:31.969419+00:00",
       "results": []
+    },
+    {
+      "run_at": "2026-12-20T09:25:26.165050+00:00",
+      "results": [
+        {
+          "slot": "2026-12-13-approved-max",
+          "networks": {
+            "max": "OK mid=mid.ffffbf717fe2958f01a292c5376b219e"
+          },
+          "status": "DONE"
+        }
+      ]
     }
   ]
 }
