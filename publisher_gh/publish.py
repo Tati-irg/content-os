@@ -47,10 +47,10 @@ def rel(p):
     s = str(p); i = s.find("queue/")
     return s[i:] if i >= 0 else s
 
-def http_json(url, data=None, headers=None, method=None, raw=False):
+def http_json(url, data=None, headers=None, method=None, raw=False, context=None):
     req = urllib.request.Request(url, data=data, method=method)
     for k, v in (headers or {}).items(): req.add_header(k, v)
-    with urllib.request.urlopen(req, timeout=120) as r:
+    with urllib.request.urlopen(req, timeout=120, context=context) as r:
         body = r.read()
         return body if raw else json.loads(body.decode("utf-8"))
 
@@ -121,17 +121,27 @@ def pub_tg(text, media):
     return f"OK message_id={mid}"
 
 def pub_max(text, media):
+    import ssl, urllib.error
     tok, chat = env("MAX_BOT_TOKEN"), env("MAX_CHAT_ID")
     if not tok or not chat: return "SKIP: нет ключей"
+    # Актуальный API MAX подписан корнем Минцифры; добавляем его к системным CA, не отключая проверку TLS.
+    context = ssl.create_default_context()
+    context.load_verify_locations(cafile=str(ROOT / "publisher_gh" / "russian_trusted_root_ca.pem"))
     mids = []
-    for i, chunk in enumerate(split_text(text)):
+    chunks = split_text(text)
+    for i, chunk in enumerate(chunks):
         body = {"text": chunk}
         if i == 0 and media:  # upload-хост MAX из Actions обычно доступен, но надёжнее публичная ссылка
             mtype = "video" if is_video(media[0]) else "image"
             body["attachments"] = [{"type": mtype, "payload": {"url": raw_url(rel(media[0]))}}]
-        r = http_json(f"https://platform-api.max.ru/messages?chat_id={chat}",
-                      data=json.dumps(body).encode(),
-                      headers={"Authorization": tok, "Content-Type": "application/json"}, method="POST")
+        try:
+            r = http_json(f"https://platform-api2.max.ru/messages?chat_id={chat}",
+                          data=json.dumps(body).encode(),
+                          headers={"Authorization": tok, "Content-Type": "application/json"}, method="POST",
+                          context=context)
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode("utf-8", "replace")[:500]
+            raise RuntimeError(f"MAX part {i + 1}/{len(chunks)} HTTP {e.code}: {detail}")
         mids.append(str(r.get('message', {}).get('body', {}).get('mid', '?')))
     return f"OK mid={','.join(mids)}"
 
