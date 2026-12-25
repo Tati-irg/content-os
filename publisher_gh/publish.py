@@ -23,6 +23,23 @@ VIDEO_EXT = {".mp4", ".mov", ".m4v", ".webm", ".3gp"}
 def is_video(p):
     return Path(str(p)).suffix.lower() in VIDEO_EXT
 
+def split_text(text, limit=4000):
+    """Делит длинный текст по абзацам, не обрезая его под лимит сообщения."""
+    text = str(text or "")
+    if len(text) <= limit: return [text]
+    chunks = []
+    remaining = text
+    while len(remaining) > limit:
+        cut = remaining.rfind("\n\n", 0, limit + 1)
+        if cut < limit // 2: cut = remaining.rfind("\n", 0, limit + 1)
+        if cut < limit // 2: cut = remaining.rfind(" ", 0, limit + 1)
+        if cut <= 0: cut = limit
+        chunk = remaining[:cut].rstrip()
+        if chunk: chunks.append(chunk)
+        remaining = remaining[cut:].lstrip()
+    if remaining: chunks.append(remaining)
+    return chunks
+
 def env(n): return (os.environ.get(n) or "").strip()
 
 def rel(p):
@@ -76,8 +93,12 @@ def pub_tg(text, media):
     api = f"https://api.telegram.org/bot{tok}"
     CAP = 1024  # лимит подписи у фото/альбома; длинный текст шлём отдельным сообщением
     def send_text(t):
-        return http_json(api + "/sendMessage", data=json.dumps({"chat_id": chat, "text": t}).encode(),
-                         headers={"Content-Type": "application/json"}, method="POST")
+        r = {"ok": True, "result": {}}
+        for chunk in split_text(t):
+            r = http_json(api + "/sendMessage", data=json.dumps({"chat_id": chat, "text": chunk}).encode(),
+                          headers={"Content-Type": "application/json"}, method="POST")
+            if not r.get("ok"): break
+        return r
     long_text = len(text) > CAP
     caption = "" if long_text else text
     if not media:
@@ -102,14 +123,17 @@ def pub_tg(text, media):
 def pub_max(text, media):
     tok, chat = env("MAX_BOT_TOKEN"), env("MAX_CHAT_ID")
     if not tok or not chat: return "SKIP: нет ключей"
-    body = {"text": text[:4000]}
-    if media:  # upload-хост MAX из Actions обычно доступен, но надёжнее публичная ссылка
-        mtype = "video" if is_video(media[0]) else "image"
-        body["attachments"] = [{"type": mtype, "payload": {"url": raw_url(rel(media[0]))}}]
-    r = http_json(f"https://platform-api.max.ru/messages?chat_id={chat}",
-                  data=json.dumps(body).encode(),
-                  headers={"Authorization": tok, "Content-Type": "application/json"}, method="POST")
-    return f"OK mid={r.get('message', {}).get('body', {}).get('mid', '?')}"
+    mids = []
+    for i, chunk in enumerate(split_text(text)):
+        body = {"text": chunk}
+        if i == 0 and media:  # upload-хост MAX из Actions обычно доступен, но надёжнее публичная ссылка
+            mtype = "video" if is_video(media[0]) else "image"
+            body["attachments"] = [{"type": mtype, "payload": {"url": raw_url(rel(media[0]))}}]
+        r = http_json(f"https://platform-api.max.ru/messages?chat_id={chat}",
+                      data=json.dumps(body).encode(),
+                      headers={"Authorization": tok, "Content-Type": "application/json"}, method="POST")
+        mids.append(str(r.get('message', {}).get('body', {}).get('mid', '?')))
+    return f"OK mid={','.join(mids)}"
 
 def pub_vk(text, media):
     tok, gid = env("VK_TOKEN"), env("VK_GROUP_ID")
