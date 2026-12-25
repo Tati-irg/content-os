@@ -22,6 +22,18 @@
           "status": "DONE"
         }
       ]
+    },
+    {
+      "run_at": "2026-12-25T09:54:49.620113+00:00",
+      "results": [
+        {
+          "slot": "2026-12-25-body-physiology-max-retry",
+          "networks": {
+            "max": "OK mid=mid.ffffbf717fe2958f01a2ac9feb276f84,mid.ffffbf717fe2958f01a2ac9fecf90097"
+          },
+          "status": "DONE"
+        }
+      ]
     }
   ]
 }
